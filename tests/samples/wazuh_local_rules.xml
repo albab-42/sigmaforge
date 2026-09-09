@@ -1,0 +1,90 @@
+<!--
+  Sample local rules with deliberate defects, used by the tests and as a
+  demo ruleset for the Explore and Check tabs.
+-->
+<group name="local,windows,authentication,">
+
+  <rule id="130500" level="10" frequency="8" timeframe="300">
+    <if_matched_sid>60122</if_matched_sid>
+    <same_field>win.eventdata.targetUserName</same_field>
+    <description>Windows: repeated logon failures against one account</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failures,win_bruteforce,</group>
+  </rule>
+
+  <rule id="130501" level="12">
+    <if_sid>130500</if_sid>
+    <field name="win.eventdata.logonType" type="pcre2">^(?:3|10)$</field>
+    <description>Windows: remote brute force against one account</description>
+    <group>authentication_failures,win_bruteforce,</group>
+  </rule>
+
+  <!-- Defect: counts a rule that never alerts, so this chain stays silent. -->
+  <rule id="130502" level="13" frequency="2" timeframe="600">
+    <if_matched_sid>130510</if_matched_sid>
+    <same_field>win.eventdata.targetUserName</same_field>
+    <description>Windows: successful logon after a burst of failures</description>
+    <group>authentication_success,win_bruteforce,</group>
+  </rule>
+
+  <rule id="130510" level="0">
+    <if_sid>60106</if_sid>
+    <description>Windows: successful logon, staged for correlation</description>
+    <group>authentication_success,</group>
+  </rule>
+
+  <!-- Defect: mixed-case pattern with no (?i), against a decoder that lower-cases. -->
+  <rule id="130520" level="9">
+    <if_sid>60109</if_sid>
+    <field name="win.eventdata.targetUserName" type="pcre2">Administrator</field>
+    <description>Windows: privileged account logon failure</description>
+    <group>authentication_failures,</group>
+  </rule>
+
+  <!-- Defect: duplicate of 130520 under the same parent; never reached. -->
+  <rule id="130521" level="9">
+    <if_sid>60109</if_sid>
+    <field name="win.eventdata.targetUserName" type="pcre2">Administrator</field>
+    <description>Windows: admin logon failure (duplicate)</description>
+    <group>authentication_failures,</group>
+  </rule>
+
+  <!-- Defect: frequency with no timeframe. -->
+  <rule id="130530" level="11" frequency="20">
+    <if_matched_group>authentication_failures</if_matched_group>
+    <description>Windows: password spray across many accounts</description>
+    <group>authentication_failures,spray,</group>
+  </rule>
+
+  <!-- Defect: orphaned; parent 149999 does not exist anywhere. -->
+  <rule id="130540" level="7">
+    <if_sid>149999</if_sid>
+    <field name="win.eventdata.ipAddress" type="pcre2">.</field>
+    <description>Windows: logon from an external address</description>
+    <group>authentication_failures,</group>
+  </rule>
+
+</group>
+
+<group name="local,linux,sshd,">
+
+  <rule id="130700" level="12" frequency="10" timeframe="360">
+    <if_matched_sid>5712</if_matched_sid>
+    <same_field>srcip</same_field>
+    <description>SSH: brute force from a single source address</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failures,sshd,</group>
+  </rule>
+
+  <rule id="130701" level="5">
+    <if_sid>5700</if_sid>
+    <srcip>10.20.30.40</srcip>
+    <description>SSH: activity from the management jump host</description>
+    <group>sshd,</group>
+  </rule>
+
+</group>

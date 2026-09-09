@@ -1,0 +1,17 @@
+name: DNS query to a newly registered domain
+index: wazuh-alerts-4.x-*
+type: frequency
+num_events: 5
+timeframe:
+  minutes: 10
+query_key:
+  - agent.name
+filter:
+  - query:
+      query_string:
+        query: 'data.win.eventdata.queryName:*.xyz AND NOT data.win.eventdata.image:"C:\\Windows\\System32\\svchost.exe"'
+alert:
+  - debug
+priority: 2
+mitre_technique_ids:
+  - T1071.004

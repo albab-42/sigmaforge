@@ -1,0 +1,21 @@
+services:
+  sigmaforge:
+    build: .
+    image: sigmaforge:1.0.0
+    container_name: sigmaforge
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      # Point at the Wazuh API so Log test uses the real engine. Leave the URL
+      # empty and SigmaForge falls back to offline pattern matching.
+      SIGMAFORGE_API_URL: "${WAZUH_API_URL:-}"
+      SIGMAFORGE_API_USER: "${WAZUH_API_USER:-}"
+      SIGMAFORGE_API_PASSWORD: "${WAZUH_API_PASSWORD:-}"
+    volumes:
+      # Config is bind-mounted so field maps and domains can be edited live.
+      - ./config:/opt/sigmaforge/config
+      # Read-only view of the manager's rules for the Explore tab. Drop this
+      # line when running off-manager.
+      - /var/ossec/etc/rules:/rules/local:ro
+      - /var/ossec/ruleset/rules:/rules/stock:ro

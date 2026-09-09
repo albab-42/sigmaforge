@@ -1,0 +1,20 @@
+name: email-gateway-barracuda
+priority: 15
+match:
+  - {product: barracuda}
+  - {category: mail}
+  - {service: email_gateway}
+wazuh:
+  if_group: barracuda
+  decoder: barracuda
+  log_format: syslog
+  location: /var/log/barracuda.log
+fields:
+  sender:      {wazuh: barracuda.sender,     ecs: email.from.address}
+  recipient:   {wazuh: barracuda.recipient,  ecs: email.to.address}
+  subject:     {wazuh: barracuda.subject,    ecs: email.subject}
+  attachment:  {wazuh: barracuda.attachment, ecs: email.attachments.file.name}
+  action:      {wazuh: barracuda.action,     ecs: event.action}
+  reason:      {wazuh: barracuda.reason}
+  src_ip:      {wazuh: srcip,                ecs: source.ip}
+  url:         {wazuh: barracuda.url,        ecs: url.original}

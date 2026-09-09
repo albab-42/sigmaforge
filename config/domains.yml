@@ -1,0 +1,23 @@
+# Use-case domains for the rule explorer. First matching pattern wins, so
+# order matters: put the specific ones above the general ones. Patterns are
+# case-insensitive regex, tested against a rule's groups, logsource, MITRE
+# techniques and description.
+domains:
+  - name: Authentication & Access
+    pattern: "authentication|logon|login|brute|password|sshd|account_?(lock|logon)|kerberos|ntlm|t1110|t1078"
+  - name: Endpoint & Malware
+    pattern: "sysmon|malware|virus|hash|process_creation|lolbin|mimikatz|persistence|powershell|t1059|t1055|t1003"
+  - name: Email & Phishing
+    pattern: "barracuda|mail|phish|smtp|spam|attachment|t1566"
+  - name: Network & Perimeter
+    pattern: "firewall|paloalto|suricata|\\bids\\b|\\bips\\b|network|portscan|recon|t1046|t1595"
+  - name: Threat Intelligence
+    pattern: "misp|threatintel|\\bioc\\b|virustotal|reputation|blacklist"
+  - name: Web & Application
+    pattern: "web|apache|nginx|\\biis\\b|sql_?injection|\\bxss\\b|shellshock|\\burl\\b|t1190"
+  - name: File Integrity
+    pattern: "syscheck|\\bfim\\b|integrity|checksum"
+  - name: System & Availability
+    pattern: "oom|systemd|service_?avail|disk|memory|agent|ossec|manager|queue"
+  - name: Policy & Compliance
+    pattern: "pci_dss|gdpr|hipaa|nist|\\btsc\\b|policy|audit_?policy"

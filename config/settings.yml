@@ -1,0 +1,29 @@
+# SigmaForge settings. Everything here is safe to edit in staging.
+
+fieldmaps: config/fieldmaps
+rules_dir: rules
+wazuh5_schema: config/wazuh5_schema.yml
+domains: config/domains.yml
+
+# Rule ids SigmaForge will allocate for converted rules, and the range the
+# linter treats as "ours". Set this to whatever block your SOC has reserved.
+local_id_range: [130000, 149999]
+
+# <group name="..."> written around generated Wazuh 4 rules.
+output_group: "sigmaforge,custom,"
+
+elastalert:
+  index: "wazuh-alerts-4.x-*"
+  alert:
+    - debug
+
+logtest:
+  # Used when SigmaForge runs on the manager itself.
+  socket_path: /var/ossec/queue/sockets/logtest
+  # Used otherwise. Leave url empty to disable. Credentials can also come from
+  # the environment: SIGMAFORGE_API_URL / _API_USER / _API_PASSWORD.
+  api:
+    url: ""
+    user: ""
+    password: ""
+    verify_tls: false

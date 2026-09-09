@@ -1,0 +1,34 @@
+title: LOLBin execution from a user-writable directory
+id: b71e2d40-5c33-4c8f-9f22-4a5e1d3c8a90
+status: experimental
+description: Signed Microsoft binary executing from Temp, AppData or Downloads, a common masquerading pattern
+references:
+  - https://lolbas-project.github.io/
+author: SOC
+tags:
+  - attack.defense_evasion
+  - attack.t1218
+logsource:
+  product: windows
+  service: sysmon
+  category: process_creation
+detection:
+  lolbins:
+    Image|endswith:
+      - '\rundll32.exe'
+      - '\regsvr32.exe'
+      - '\mshta.exe'
+      - '\certutil.exe'
+  suspicious_path:
+    Image|contains:
+      - '\AppData\Local\Temp\'
+      - '\Users\Public\'
+      - '\Downloads\'
+  parent_office:
+    ParentImage|endswith:
+      - '\winword.exe'
+      - '\excel.exe'
+  condition: lolbins and (suspicious_path or parent_office)
+falsepositives:
+  - Software installers that stage into Temp
+level: high

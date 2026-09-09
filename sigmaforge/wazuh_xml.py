@@ -1,0 +1,462 @@
+"""Wazuh 4.x XML rule reading and writing.
+
+Notes that shaped this module:
+
+* Wazuh AND-s every condition inside a `<rule>`. There is no OR. Sigma's OR
+  is therefore handled upstream by DNF expansion in sigma_io.
+* `<match>` uses OS_Match (substring, limited syntax), `<regex>` uses
+  OS_Regex (a custom flavour, not PCRE). Only `<field ... type="pcre2">` and
+  `<regex type="pcre2">` give you real PCRE2. We emit pcre2 everywhere so
+  that what an engineer reads in a Sigma rule is what the manager runs.
+* local_rules.xml has several `<group>` elements at top level, which is not
+  well-formed XML. Reading wraps the document in a synthetic root.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+import xml.etree.ElementTree as ET
+from typing import Dict, Iterable, List, Optional, Tuple
+from xml.sax.saxutils import escape
+
+from .models import Correlation, FieldMatch, Rule, level_to_severity
+
+# Fields Wazuh exposes as first-class rule elements rather than <field name>.
+NATIVE_ELEMENTS = {
+    "srcip": "srcip",
+    "dstip": "dstip",
+    "srcport": "srcport",
+    "dstport": "dstport",
+    "srcuser": "srcuser",
+    "dstuser": "dstuser",
+    "user": "user",
+    "program_name": "program_name",
+    "hostname": "hostname",
+    "id": "id",
+    "url": "url",
+    "status": "status",
+    "action": "action",
+    "protocol": "protocol",
+    "system_name": "system_name",
+    "extra_data": "extra_data",
+}
+
+CONDITION_TAGS = {
+    "field",
+    "match",
+    "regex",
+    "srcip",
+    "dstip",
+    "srcport",
+    "dstport",
+    "srcuser",
+    "dstuser",
+    "user",
+    "program_name",
+    "hostname",
+    "id",
+    "url",
+    "status",
+    "action",
+    "protocol",
+    "system_name",
+    "extra_data",
+    "pcre2",
+    "decoded_as",
+    "category",
+    "list",
+    "time",
+    "weekday",
+}
+
+
+# --------------------------------------------------------------------------
+# Value encoding
+# --------------------------------------------------------------------------
+
+
+def pcre2_literal(value: str) -> str:
+    r"""Escape for PCRE2, but leave spaces alone.
+
+    re.escape() escapes spaces, which is valid but only meaningful under the
+    /x flag. In a rule an engineer has to read at 3am, `Failed\ password` is
+    noise -- so it is unescaped back to `Failed password`.
+    """
+    return re.escape(value).replace("\\ ", " ")
+
+
+def build_pattern(match: FieldMatch) -> Tuple[str, List[str]]:
+    """Turn a FieldMatch into one PCRE2 pattern. Returns (pattern, warnings)."""
+    warnings: List[str] = []
+    op = match.operator
+    parts: List[str] = []
+    for value in match.values:
+        if op == "equals":
+            parts.append(f"^{pcre2_literal(value)}$")
+        elif op == "contains":
+            parts.append(pcre2_literal(value))
+        elif op == "startswith":
+            parts.append(f"^{pcre2_literal(value)}")
+        elif op == "endswith":
+            parts.append(f"{pcre2_literal(value)}$")
+        elif op == "re":
+            parts.append(value)
+        elif op == "keyword":
+            parts.append(pcre2_literal(value))
+        elif op == "exists":
+            parts.append(".")
+        elif op == "cidr":
+            parts.append(cidr_to_regex(value, warnings))
+        elif op in ("gt", "gte", "lt", "lte"):
+            warnings.append(
+                f"field '{match.field}': numeric comparison '{op} {value}' has no Wazuh rule-language "
+                "equivalent; emitted as an exact match placeholder that needs manual work"
+            )
+            parts.append(f"^{pcre2_literal(value)}$")
+        else:
+            parts.append(pcre2_literal(value))
+
+    # Sigma string matching is case-insensitive by default.
+    inline_flag = "" if op == "re" else "(?i)"
+    if len(parts) == 1:
+        return inline_flag + parts[0], warnings
+    return inline_flag + "(?:" + "|".join(parts) + ")", warnings
+
+
+def cidr_to_regex(value: str, warnings: List[str]) -> str:
+    """Only whole-octet prefixes convert cleanly; anything else gets a warning."""
+    try:
+        network = ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        warnings.append(f"'{value}' is not a valid CIDR; emitted verbatim")
+        return pcre2_literal(value)
+    if network.version == 4 and network.prefixlen in (8, 16, 24, 32):
+        octets = str(network.network_address).split(".")
+        keep = network.prefixlen // 8
+        prefix = r"\.".join(re.escape(o) for o in octets[:keep])
+        if keep == 4:
+            return f"^{prefix}$"
+        return f"^{prefix}\\."
+    warnings.append(
+        f"CIDR {value} is not on an octet boundary; use a Wazuh <srcip>/<dstip> element or a CDB list instead"
+    )
+    return pcre2_literal(str(network.network_address))
+
+
+# --------------------------------------------------------------------------
+# Writing
+# --------------------------------------------------------------------------
+
+
+class RuleIdAllocator:
+    """Hands out local rule ids, skipping any already in use."""
+
+    def __init__(self, start: int = 100000, end: int = 199999, taken: Iterable[int] = ()):
+        self.next_id = start
+        self.end = end
+        self.taken = set(int(t) for t in taken)
+
+    def allocate(self) -> str:
+        while self.next_id in self.taken:
+            self.next_id += 1
+        if self.next_id > self.end:
+            raise ValueError(f"rule id range exhausted at {self.end}")
+        allocated = self.next_id
+        self.taken.add(allocated)
+        self.next_id += 1
+        return str(allocated)
+
+
+def _indent(depth: int) -> str:
+    return "  " * depth
+
+
+def dump_wazuh_xml(
+    rules: List[Rule],
+    mapper=None,
+    group_name: str = "sigmaforge,",
+    allocator: Optional[RuleIdAllocator] = None,
+    header_comment: str = "",
+) -> Tuple[str, List[str]]:
+    """Render rules as a Wazuh local_rules.xml fragment."""
+    warnings: List[str] = []
+    allocator = allocator or RuleIdAllocator()
+    lines: List[str] = []
+    if header_comment:
+        lines.append(f"<!--\n{header_comment}\n-->")
+    lines.append(f'<group name="{escape(group_name)}">')
+
+    for rule in rules:
+        rule_id = rule.id or allocator.allocate()
+        rule.id = rule_id
+        attrs = [f'id="{rule_id}"', f'level="{max(0, min(16, rule.level))}"']
+        if rule.correlation and rule.correlation.frequency:
+            attrs.append(f'frequency="{rule.correlation.frequency}"')
+            if rule.correlation.timeframe:
+                attrs.append(f'timeframe="{rule.correlation.timeframe}"')
+            else:
+                warnings.append(f"rule {rule_id}: frequency without timeframe; Wazuh will not correlate")
+        lines.append(f"{_indent(1)}<rule {' '.join(attrs)}>")
+
+        anchor = mapper.wazuh_anchor(rule.logsource) if mapper else {}
+        parent_sid = rule.parent_sid or anchor.get("if_sid")
+        parent_group = rule.parent_group or anchor.get("if_group")
+        if parent_sid:
+            lines.append(f"{_indent(2)}<if_sid>{escape(str(parent_sid))}</if_sid>")
+        elif parent_group:
+            lines.append(f"{_indent(2)}<if_group>{escape(str(parent_group))}</if_group>")
+        elif anchor.get("decoder"):
+            lines.append(f"{_indent(2)}<decoded_as>{escape(anchor['decoder'])}</decoded_as>")
+        else:
+            warnings.append(
+                f"rule {rule_id}: no if_sid/if_group anchor for logsource {rule.logsource or '{}'}; "
+                "it will be evaluated against every event, which is expensive"
+            )
+
+        if rule.correlation:
+            corr = rule.correlation
+            if corr.if_matched_sid:
+                lines.append(f"{_indent(2)}<if_matched_sid>{escape(corr.if_matched_sid)}</if_matched_sid>")
+            if corr.if_matched_group:
+                lines.append(f"{_indent(2)}<if_matched_group>{escape(corr.if_matched_group)}</if_matched_group>")
+            for same in corr.same_fields:
+                wazuh_name = mapper.to_wazuh(same, rule.logsource)[0] if mapper else same
+                lines.append(f"{_indent(2)}<same_field>{escape(wazuh_name)}</same_field>")
+            for diff in corr.different_fields:
+                wazuh_name = mapper.to_wazuh(diff, rule.logsource)[0] if mapper else diff
+                lines.append(f"{_indent(2)}<different_field>{escape(wazuh_name)}</different_field>")
+
+        for match in rule.conditions:
+            pattern, pattern_warnings = build_pattern(match)
+            warnings.extend(f"rule {rule_id}: {w}" for w in pattern_warnings)
+            negate = ' negate="yes"' if match.negate else ""
+            if match.operator == "keyword" or match.field == "_keyword":
+                lines.append(f'{_indent(2)}<regex type="pcre2"{negate}>{escape(pattern)}</regex>')
+                continue
+            wazuh_field, mapped = (mapper.to_wazuh(match.field, rule.logsource) if mapper else (match.field, True))
+            if not mapped:
+                warnings.append(
+                    f"rule {rule_id}: field '{match.field}' has no mapping for logsource "
+                    f"{rule.logsource or '{}'}; emitted unchanged, confirm the decoder produces it"
+                )
+            if wazuh_field in NATIVE_ELEMENTS and match.operator in ("equals", "cidr"):
+                tag = NATIVE_ELEMENTS[wazuh_field]
+                value = match.values[0] if len(match.values) == 1 else "|".join(match.values)
+                lines.append(f"{_indent(2)}<{tag}{negate}>{escape(value)}</{tag}>")
+                continue
+            lines.append(
+                f'{_indent(2)}<field name="{escape(wazuh_field)}" type="pcre2"{negate}>{escape(pattern)}</field>'
+            )
+
+        description = (rule.description or rule.title or "").replace("\n", " ").strip()
+        if rule.variant_of and rule.variant_index:
+            description = f"{description} (alternative {rule.variant_index + 1})"
+        lines.append(f"{_indent(2)}<description>{escape(description[:255])}</description>")
+
+        if rule.mitre:
+            lines.append(f"{_indent(2)}<mitre>")
+            for technique in rule.mitre:
+                lines.append(f"{_indent(3)}<id>{escape(technique)}</id>")
+            lines.append(f"{_indent(2)}</mitre>")
+
+        for option in rule.options:
+            lines.append(f"{_indent(2)}<options>{escape(option)}</options>")
+
+        groups = list(dict.fromkeys(rule.groups + _derive_groups(rule)))
+        if groups:
+            lines.append(f"{_indent(2)}<group>{escape(','.join(groups))},</group>")
+
+        for note in rule.warnings:
+            lines.append(f"{_indent(2)}<!-- review: {escape(note)} -->")
+        lines.append(f"{_indent(1)}</rule>")
+        lines.append("")
+
+    lines.append("</group>")
+    return "\n".join(lines).rstrip() + "\n", warnings
+
+
+def _derive_groups(rule: Rule) -> List[str]:
+    groups: List[str] = []
+    for key in ("product", "service", "category"):
+        value = rule.logsource.get(key)
+        if value:
+            groups.append(re.sub(r"[^a-z0-9_]+", "_", value.lower()))
+    for technique in rule.mitre:
+        groups.append(technique.lower())
+    return groups
+
+
+# --------------------------------------------------------------------------
+# Reading
+# --------------------------------------------------------------------------
+
+
+def _wrap(text: str) -> str:
+    """local_rules.xml has multiple top-level <group> elements; give it a root."""
+    return f"<sigmaforge_root>\n{text}\n</sigmaforge_root>"
+
+
+def load_wazuh_xml(text: str, source_name: str = "") -> Tuple[List[Rule], List[str], List[str]]:
+    warnings: List[str] = []
+    errors: List[str] = []
+    rules: List[Rule] = []
+
+    line_index = _build_line_index(text)
+    try:
+        root = ET.fromstring(_wrap(text))
+    except ET.ParseError as exc:
+        return [], [], [f"XML parse error in {source_name or 'input'}: {exc}"]
+
+    for group_el in root.iter("group"):
+        group_names = [g.strip() for g in (group_el.get("name") or "").split(",") if g.strip()]
+        for rule_el in group_el.findall("rule"):
+            rule, rule_warnings = _rule_from_element(rule_el, group_names, source_name)
+            rule.line = line_index.get(rule.id)
+            warnings.extend(rule_warnings)
+            rules.append(rule)
+    if not rules:
+        warnings.append(f"{source_name or 'input'}: no <rule> elements found")
+    return rules, warnings, errors
+
+
+def _split_alternatives(value: str) -> List[str]:
+    r"""Split an OS_Match / OS_Regex pattern on unescaped `|`.
+
+    Both engines use `|` to separate whole alternative patterns rather than
+    as a grouped regex alternation, so each side becomes its own value. An
+    escaped `\|` is a literal pipe and does not split.
+    """
+    parts: List[str] = []
+    current: List[str] = []
+    escaped = False
+    for char in value:
+        if escaped:
+            current.append(char)
+            escaped = False
+            continue
+        if char == "\\":
+            current.append(char)
+            escaped = True
+            continue
+        if char == "|":
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    parts.append("".join(current))
+    parts = [p for p in parts if p != ""]
+    return parts or [value]
+
+
+def _build_line_index(text: str) -> Dict[str, int]:
+    index: Dict[str, int] = {}
+    for number, line in enumerate(text.splitlines(), start=1):
+        match = re.search(r'<rule\s+[^>]*id\s*=\s*"(\d+)"', line)
+        if match and match.group(1) not in index:
+            index[match.group(1)] = number
+    return index
+
+
+def _rule_from_element(rule_el: ET.Element, group_names: List[str], source_name: str) -> Tuple[Rule, List[str]]:
+    warnings: List[str] = []
+    rule_id = rule_el.get("id") or ""
+    try:
+        level = int(rule_el.get("level") or 0)
+    except ValueError:
+        level = 0
+        warnings.append(f"rule {rule_id}: level '{rule_el.get('level')}' is not an integer")
+
+    rule = Rule(
+        id=rule_id,
+        level=level,
+        severity=level_to_severity(level),
+        origin="wazuh-xml",
+        source_name=source_name,
+        groups=list(group_names),
+    )
+    correlation = Correlation()
+    has_correlation = False
+
+    if rule_el.get("frequency"):
+        correlation.frequency = int(rule_el.get("frequency"))
+        has_correlation = True
+    if rule_el.get("timeframe"):
+        correlation.timeframe = int(rule_el.get("timeframe"))
+        has_correlation = True
+    if rule_el.get("overwrite") == "yes":
+        rule.options.append("overwrite")
+    if rule_el.get("noalert") == "1":
+        rule.options.append("noalert")
+
+    for child in rule_el:
+        tag = child.tag
+        value = (child.text or "").strip()
+        negate = child.get("negate") == "yes"
+        if tag == "description":
+            rule.description = value
+            rule.title = value
+        elif tag == "if_sid":
+            rule.parent_sid = value
+        elif tag == "if_group":
+            rule.parent_group = value
+        elif tag == "if_matched_sid":
+            correlation.if_matched_sid = value
+            has_correlation = True
+        elif tag == "if_matched_group":
+            correlation.if_matched_group = value
+            has_correlation = True
+        elif tag == "same_field":
+            correlation.same_fields.append(value)
+            has_correlation = True
+        elif tag == "different_field":
+            correlation.different_fields.append(value)
+            has_correlation = True
+        elif tag.startswith("same_"):
+            correlation.same_fields.append(tag[len("same_"):])
+            has_correlation = True
+        elif tag.startswith("different_"):
+            correlation.different_fields.append(tag[len("different_"):])
+            has_correlation = True
+        elif tag == "group":
+            rule.groups.extend(g.strip() for g in value.split(",") if g.strip())
+        elif tag == "mitre":
+            rule.mitre.extend((el.text or "").strip() for el in child.findall("id"))
+        elif tag == "options":
+            rule.options.append(value)
+        elif tag == "info":
+            if value.startswith("http"):
+                rule.references.append(value)
+        elif tag == "field":
+            name = child.get("name") or "unknown"
+            rule.conditions.append(
+                FieldMatch(field=name, operator="re", values=[value], negate=negate, source_field=name)
+            )
+        elif tag in ("match", "regex"):
+            # In OS_Match and OS_Regex an unescaped `|` separates alternative
+            # patterns -- `<match>illegal user|invalid user</match>` means
+            # either one. Reading it as a single literal is the difference
+            # between a rule that fires and one that does not.
+            values = _split_alternatives(value)
+            rule.conditions.append(
+                FieldMatch(field="_keyword", operator="re" if tag == "regex" else "contains",
+                           values=values, negate=negate)
+            )
+        elif tag in NATIVE_ELEMENTS:
+            rule.conditions.append(
+                FieldMatch(field=tag, operator="equals", values=[value], negate=negate, source_field=tag)
+            )
+        elif tag == "decoded_as":
+            rule.logsource["decoder"] = value
+        elif tag == "category":
+            rule.logsource["category"] = value
+        elif tag == "list":
+            rule.conditions.append(
+                FieldMatch(field=child.get("field") or "_cdb", operator="contains", values=[value], negate=negate)
+            )
+            warnings.append(f"rule {rule_id}: <list> CDB lookup has no Sigma equivalent; review after conversion")
+
+    if has_correlation:
+        rule.correlation = correlation
+    rule.raw = {"xml": ET.tostring(rule_el, encoding="unicode")}
+    return rule, warnings

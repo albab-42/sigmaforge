@@ -1,0 +1,26 @@
+title: SSH brute force against a single account
+id: 3f9c1a02-77bd-4a19-b2c1-9d4e0f7a6c55
+status: experimental
+description: Repeated SSH authentication failures from a source address, excluding internal management hosts
+references:
+  - https://attack.mitre.org/techniques/T1110/001/
+author: SOC
+date: 2026/09/01
+tags:
+  - attack.credential_access
+  - attack.t1110.001
+logsource:
+  product: linux
+  service: sshd
+detection:
+  failed:
+    - 'Failed password'
+    - 'Invalid user'
+  jump_hosts:
+    src_ip:
+      - '10.20.30.40'
+      - '10.20.30.41'
+  condition: failed and not jump_hosts
+falsepositives:
+  - Backup jobs still using password authentication
+level: medium

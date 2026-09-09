@@ -1,0 +1,26 @@
+name: network-firewall
+priority: 20
+match:
+  - {category: firewall}
+  - {product: paloalto}
+  - {product: panos}
+  - {product: paloalto_panos}
+wazuh:
+  if_group: paloalto
+  decoder: paloalto
+  log_format: syslog
+  location: /var/log/paloalto.log
+fields:
+  src_ip:        {wazuh: srcip,     ecs: source.ip}
+  source_ip:     {wazuh: srcip,     ecs: source.ip}
+  dst_ip:        {wazuh: dstip,     ecs: destination.ip}
+  destination_ip: {wazuh: dstip,    ecs: destination.ip}
+  src_port:      {wazuh: srcport,   ecs: source.port}
+  dst_port:      {wazuh: dstport,   ecs: destination.port}
+  action:        {wazuh: action,    ecs: event.action}
+  protocol:      {wazuh: protocol,  ecs: network.transport}
+  rule:          {wazuh: paloalto.Rule}
+  app:           {wazuh: paloalto.Application, ecs: network.protocol}
+  threat_name:   {wazuh: paloalto.ThreatID,    ecs: threat.indicator.name}
+  url:           {wazuh: paloalto.URL,         ecs: url.original}
+  user:          {wazuh: paloalto.SourceUser,  ecs: source.user.name}

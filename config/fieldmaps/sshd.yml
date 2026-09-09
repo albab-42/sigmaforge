@@ -1,0 +1,19 @@
+name: linux-sshd
+priority: 10
+match:
+  - {product: linux, service: sshd}
+  - {product: linux, service: ssh}
+  - {service: sshd}
+wazuh:
+  if_sid: "5700"
+  if_group: sshd
+  decoder: sshd
+  log_format: syslog
+  location: /var/log/secure
+fields:
+  user:      {wazuh: srcuser,  ecs: user.name}
+  User:      {wazuh: srcuser,  ecs: user.name}
+  src_ip:    {wazuh: srcip,    ecs: source.ip}
+  SourceIp:  {wazuh: srcip,    ecs: source.ip}
+  src_port:  {wazuh: srcport,  ecs: source.port}
+  Hostname:  {wazuh: hostname, ecs: host.name}

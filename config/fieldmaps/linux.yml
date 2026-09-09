@@ -1,0 +1,17 @@
+name: linux
+priority: 20
+match:
+  - {product: linux}
+wazuh:
+  if_group: syslog
+  log_format: syslog
+  location: /var/log/messages
+fields:
+  Image:       {wazuh: audit.exe,     ecs: process.executable}
+  CommandLine: {wazuh: audit.command, ecs: process.command_line}
+  User:        {wazuh: dstuser,       ecs: user.name}
+  a0:          {wazuh: audit.execve.a0}
+  a1:          {wazuh: audit.execve.a1}
+  exe:         {wazuh: audit.exe,     ecs: process.executable}
+  key:         {wazuh: audit.key}
+  auid:        {wazuh: audit.auid}

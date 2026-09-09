@@ -1,0 +1,54 @@
+# Wazuh 5 engine asset shape.
+#
+# Checked against wazuh/wazuh v5.0.0-beta5:
+#   src/engine/ruleset/schemas/wazuh-decoders.json
+#   src/engine/test/helper_tests/helpers_description/filter/*.yml
+#
+# From that schema, verified: an asset requires id, enabled, metadata and
+# name; `name` is exactly three parts <kind>/<name>/<version>; metadata
+# rejects any key outside title/description/author/compatibility/date/
+# documentation/modified/references/supports; `check` is either a checklist
+# or an expression string; `normalize[].map` is a LIST of single-key objects.
+#
+# The one thing beta5 does not publish is a schema for RULE assets -- only
+# decoders, filters and outputs. The shape below is the decoder contract
+# applied to rules. When you pin a 5.x build in staging, export one shipped
+# rule asset, diff it against SigmaForge's output, and adjust the keys here.
+# No code changes needed.
+
+asset_prefix: rule
+asset_version: 0
+namespace: wazuh
+schema_reference: wazuh/wazuh v5.0.0-beta5
+metadata_author: Detection engineering
+
+default_parent: decoder/core-wazuh-message/0
+
+parents_by_decoder:
+  windows_eventchannel: decoder/windows-event/0
+  json: decoder/core-json/0
+  sshd: decoder/sshd/0
+  syslog: decoder/core-syslog/0
+  paloalto: decoder/paloalto/0
+  barracuda: decoder/barracuda/0
+
+emit_normalize: true
+
+# Field names written by the normalize stage. All of these exist in the
+# beta5 field schema (config/wazuh5_fields.txt). Note that wazuh.rule.* does
+# NOT exist there -- rule metadata lives under rule.*.
+id_field: rule.id
+name_field: rule.name
+level_field: rule.level
+description_field: rule.description
+mitre_field: rule.mitre.technique.id
+groups_field: rule.tags
+sigma_id_field: rule.sigma_id
+
+# Where a whole-line <match> ends up when there is no field to bind it to.
+keyword_field: event.original
+
+# Marker written when a 4.x rule inherited all its conditions through if_sid
+# and there is nothing to convert. Deliberately not a real ECS field so it
+# fails loudly rather than loading as a dead rule.
+parent_marker_field: ~wazuh.rule.parent
