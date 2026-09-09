@@ -1,0 +1,32 @@
+name: windows-eventchannel
+priority: 10
+match:
+  - {product: windows}
+wazuh:
+  if_group: windows
+  decoder: windows_eventchannel
+  location: EventChannel
+  log_format: windows_eventchannel
+fields:
+  EventID:            {wazuh: win.system.eventID,            ecs: event.code}
+  Channel:            {wazuh: win.system.channel,            ecs: winlog.channel}
+  Provider_Name:      {wazuh: win.system.providerName,       ecs: winlog.provider_name}
+  ProviderName:       {wazuh: win.system.providerName,       ecs: winlog.provider_name}
+  Computer:           {wazuh: win.system.computer,           ecs: host.name}
+  SubjectUserName:    {wazuh: win.eventdata.subjectUserName, ecs: user.name}
+  SubjectUserSid:     {wazuh: win.eventdata.subjectUserSid,  ecs: user.id}
+  SubjectDomainName:  {wazuh: win.eventdata.subjectDomainName, ecs: user.domain}
+  TargetUserName:     {wazuh: win.eventdata.targetUserName,  ecs: user.target.name}
+  TargetUserSid:      {wazuh: win.eventdata.targetUserSid,   ecs: user.target.id}
+  TargetDomainName:   {wazuh: win.eventdata.targetDomainName, ecs: user.target.domain}
+  LogonType:          {wazuh: win.eventdata.logonType,       ecs: winlog.logon.type}
+  IpAddress:          {wazuh: win.eventdata.ipAddress,       ecs: source.ip}
+  IpPort:             {wazuh: win.eventdata.ipPort,          ecs: source.port}
+  WorkstationName:    {wazuh: win.eventdata.workstationName, ecs: source.domain}
+  Status:             {wazuh: win.eventdata.status,          ecs: event.outcome}
+  SubStatus:          {wazuh: win.eventdata.subStatus}
+  FailureReason:      {wazuh: win.eventdata.failureReason}
+  ServiceName:        {wazuh: win.eventdata.serviceName,     ecs: service.name}
+  ProcessName:        {wazuh: win.eventdata.processName,     ecs: process.executable}
+  AuthenticationPackageName: {wazuh: win.eventdata.authenticationPackageName}
+  LogonProcessName:   {wazuh: win.eventdata.logonProcessName}

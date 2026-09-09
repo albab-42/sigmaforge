@@ -1,0 +1,25 @@
+name: suricata-ids
+priority: 15
+match:
+  - {product: suricata}
+  - {category: ids}
+  - {category: network_traffic}
+wazuh:
+  if_sid: "86600"
+  if_group: suricata
+  decoder: json
+  log_format: json
+  location: /var/log/suricata/eve.json
+fields:
+  signature:    {wazuh: data.alert.signature,  ecs: rule.name}
+  signature_id: {wazuh: data.alert.signature_id, ecs: rule.id}
+  category:     {wazuh: data.alert.category,   ecs: rule.category}
+  severity:     {wazuh: data.alert.severity,   ecs: event.severity}
+  src_ip:       {wazuh: data.src_ip,           ecs: source.ip}
+  dest_ip:      {wazuh: data.dest_ip,          ecs: destination.ip}
+  src_port:     {wazuh: data.src_port,         ecs: source.port}
+  dest_port:    {wazuh: data.dest_port,        ecs: destination.port}
+  proto:        {wazuh: data.proto,            ecs: network.transport}
+  http_hostname: {wazuh: data.http.hostname,   ecs: url.domain}
+  http_url:     {wazuh: data.http.url,         ecs: url.path}
+  dns_query:    {wazuh: data.dns.rrname,       ecs: dns.question.name}

@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SigmaForge</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div id="shell">
+
+  <nav id="rail" aria-label="Workspaces">
+    <div class="brand"><b>SigmaForge</b><span id="version">v-</span></div>
+    <button class="rail-btn" data-view="convert" aria-current="true"><span class="glyph">&#8644;</span><span class="name">Convert</span></button>
+    <button class="rail-btn" data-view="explore"><span class="glyph">&#9783;</span><span class="name">Explore</span></button>
+    <button class="rail-btn" data-view="check"><span class="glyph">&#9888;</span><span class="name">Check</span></button>
+    <button class="rail-btn" data-view="logtest"><span class="glyph">&#9655;</span><span class="name">Log test</span></button>
+    <div class="rail-foot"><span class="dot" id="engine-dot"></span><span id="engine-label">offline</span></div>
+  </nav>
+
+  <main id="stage">
+
+    <!-- ------------------------------------------------------ Convert -->
+    <section class="view active" id="view-convert">
+      <div class="toolbar">
+        <label for="src-format">From</label>
+        <select id="src-format">
+          <option value="auto">detect automatically</option>
+          <option value="sigma">Sigma YAML</option>
+          <option value="wazuh-xml">Wazuh 4 XML</option>
+          <option value="wazuh5-yaml">Wazuh 5 YAML</option>
+          <option value="elastalert2">ElastAlert2 YAML</option>
+        </select>
+        <span class="arrow">&#8594;</span>
+        <label for="dst-format">To</label>
+        <select id="dst-format">
+          <option value="wazuh-xml">Wazuh 4 XML</option>
+          <option value="wazuh5-yaml">Wazuh 5 YAML</option>
+          <option value="sigma">Sigma YAML</option>
+          <option value="elastalert2">ElastAlert2 YAML</option>
+        </select>
+        <label for="start-id">First id</label>
+        <input type="text" id="start-id" size="7" placeholder="auto">
+        <span class="spacer"></span>
+        <label class="check" title="Wazuh rules inherit their parent's conditions; flat formats do not. Parents are looked up in the ruleset loaded under Explore.">
+          <input type="checkbox" id="fold-parents" checked> fold parents
+        </label>
+        <span class="scope-hint" id="scope-hint"></span>
+        <button class="btn ghost" id="load-sample">Load a sample</button>
+        <button class="btn" id="copy-output">Copy output</button>
+        <button class="btn" id="download-output">Download</button>
+        <button class="btn primary" id="do-convert">Convert</button>
+      </div>
+
+      <div class="split">
+        <div class="pane">
+          <div class="pane-head"><span class="tag" id="src-detected">input</span><span id="src-hint"></span></div>
+          <textarea class="code" id="input" spellcheck="false" placeholder="Paste a Sigma rule, a local_rules.xml fragment, or an ElastAlert2 rule. You can also drop a file anywhere on this pane."></textarea>
+        </div>
+        <div class="pane">
+          <div class="pane-head"><span class="tag" id="dst-label">output</span><span id="out-stats"></span></div>
+          <pre class="code" id="output"></pre>
+        </div>
+      </div>
+
+      <div class="deps" id="convert-dependencies"></div>
+      <div class="diagnostics" id="convert-diagnostics"></div>
+    </section>
+
+    <!-- ------------------------------------------------------ Explore -->
+    <section class="view" id="view-explore">
+      <div class="toolbar">
+        <button class="btn primary" id="load-rules">Load rules</button>
+        <input type="file" id="rules-file" multiple accept=".xml,.yml,.yaml" hidden>
+        <label for="path-input">or a path on the server</label>
+        <input type="text" id="path-input" size="30" placeholder="/var/ossec/etc/rules">
+        <button class="btn" id="load-path">Load path</button>
+        <span class="spacer"></span>
+        <input type="text" id="tree-filter" size="22" placeholder="filter by id, text or MITRE id">
+        <select id="export-format">
+          <option value="">Export loaded set as…</option>
+          <option value="wazuh5-yaml">Wazuh 5 YAML</option>
+          <option value="sigma">Sigma YAML</option>
+          <option value="elastalert2">ElastAlert2</option>
+          <option value="wazuh-xml">Wazuh 4 XML</option>
+        </select>
+      </div>
+      <div class="split">
+        <aside class="sidebar" id="domain-list"></aside>
+        <div class="canvas-wrap" id="canvas-wrap"><svg id="tree" role="img" aria-label="Rule dependency tree"></svg></div>
+        <aside class="drawer" id="rule-drawer"><div class="empty"><b>No rule selected</b>Pick a node to see its conditions, its parents and everything downstream of it.</div></aside>
+      </div>
+    </section>
+
+    <!-- -------------------------------------------------------- Check -->
+    <section class="view" id="view-check">
+      <div class="toolbar">
+        <button class="btn primary" id="run-lint">Run checks</button>
+        <label for="sev-filter">Show</label>
+        <select id="sev-filter">
+          <option value="info">everything</option>
+          <option value="warning">warnings and errors</option>
+          <option value="error">errors only</option>
+        </select>
+        <span class="spacer"></span>
+        <span id="lint-summary" class="count"></span>
+      </div>
+      <div class="diagnostics" id="lint-results" style="max-height:none;flex:1"></div>
+    </section>
+
+    <!-- ------------------------------------------------------ Logtest -->
+    <section class="view" id="view-logtest">
+      <div class="toolbar">
+        <label for="backend">Engine</label>
+        <select id="backend">
+          <option value="auto">auto</option>
+          <option value="socket">manager socket</option>
+          <option value="api">Wazuh API</option>
+          <option value="offline">offline (patterns only)</option>
+        </select>
+        <label for="log-format">Log format</label>
+        <select id="log-format">
+          <option value="syslog">syslog</option>
+          <option value="json">json</option>
+          <option value="windows_eventchannel">windows_eventchannel</option>
+          <option value="audit">audit</option>
+          <option value="snort-full">snort-full</option>
+        </select>
+        <label for="location">Location</label>
+        <input type="text" id="location" size="20" value="sigmaforge">
+        <span class="spacer"></span>
+        <button class="btn primary" id="run-logtest">Test log</button>
+      </div>
+      <div class="logtest-grid">
+        <div class="pane">
+          <div class="pane-head"><span class="tag">raw log</span><span>one event per test</span></div>
+          <textarea class="code" id="raw-log" spellcheck="false" placeholder="Paste one raw log line exactly as the agent would send it."></textarea>
+          <div class="pane-head"><span class="tag">rules under test</span><span>optional &mdash; leave empty to use the loaded set</span></div>
+          <textarea class="code" id="scratch-rules" spellcheck="false" style="max-height:34vh" placeholder="Paste a rule here to test it before it goes anywhere near the manager."></textarea>
+        </div>
+        <div class="pane" style="overflow:auto" id="logtest-result">
+          <div class="empty"><b>Nothing tested yet</b>Paste a log line and run it. If a decoder does not claim the line, no rule that reads a decoded field can ever fire.</div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

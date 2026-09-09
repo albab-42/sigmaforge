@@ -1,0 +1,15 @@
+# Fallback map. No `match:` block, so it only applies when nothing else claims
+# the logsource. Unlisted field names pass through unchanged and the
+# converter records a warning so the engineer knows to add a mapping.
+name: default-passthrough
+priority: 99
+wazuh:
+  log_format: syslog
+  location: /var/log/messages
+fields:
+  src_ip:   {wazuh: srcip,   ecs: source.ip}
+  dst_ip:   {wazuh: dstip,   ecs: destination.ip}
+  user:     {wazuh: dstuser, ecs: user.name}
+  url:      {wazuh: url,     ecs: url.original}
+  hostname: {wazuh: hostname, ecs: host.name}
+  program:  {wazuh: program_name, ecs: process.name}

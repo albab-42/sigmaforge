@@ -1,0 +1,45 @@
+name: windows-sysmon
+priority: 5
+match:
+  - {product: windows, service: sysmon}
+  - {product: windows, category: process_creation}
+  - {product: windows, category: image_load}
+  - {product: windows, category: network_connection}
+  - {product: windows, category: file_event}
+  - {product: windows, category: registry_set}
+  - {product: windows, category: registry_event}
+  - {product: windows, category: dns_query}
+wazuh:
+  if_group: sysmon
+  decoder: windows_eventchannel
+  location: EventChannel
+  log_format: windows_eventchannel
+fields:
+  EventID:          {wazuh: win.system.eventID,             ecs: event.code}
+  UtcTime:          {wazuh: win.eventdata.utcTime}
+  Image:            {wazuh: win.eventdata.image,            ecs: process.executable}
+  OriginalFileName: {wazuh: win.eventdata.originalFileName, ecs: process.pe.original_file_name}
+  CommandLine:      {wazuh: win.eventdata.commandLine,      ecs: process.command_line}
+  CurrentDirectory: {wazuh: win.eventdata.currentDirectory, ecs: process.working_directory}
+  User:             {wazuh: win.eventdata.user,             ecs: user.name}
+  ParentImage:      {wazuh: win.eventdata.parentImage,      ecs: process.parent.executable}
+  ParentCommandLine: {wazuh: win.eventdata.parentCommandLine, ecs: process.parent.command_line}
+  ProcessId:        {wazuh: win.eventdata.processId,        ecs: process.pid}
+  ParentProcessId:  {wazuh: win.eventdata.parentProcessId,  ecs: process.parent.pid}
+  ProcessGuid:      {wazuh: win.eventdata.processGuid,      ecs: process.entity_id}
+  Hashes:           {wazuh: win.eventdata.hashes,           ecs: process.hash.sha256, note: "Sysmon packs MD5/SHA1/SHA256/IMPHASH into one string - match with contains"}
+  MD5:              {wazuh: win.eventdata.hashes,           ecs: process.hash.md5}
+  SHA256:           {wazuh: win.eventdata.hashes,           ecs: process.hash.sha256}
+  IntegrityLevel:   {wazuh: win.eventdata.integrityLevel}
+  TargetFilename:   {wazuh: win.eventdata.targetFilename,   ecs: file.path}
+  TargetObject:     {wazuh: win.eventdata.targetObject,     ecs: registry.path}
+  Details:          {wazuh: win.eventdata.details,          ecs: registry.data.strings}
+  ImageLoaded:      {wazuh: win.eventdata.imageLoaded,      ecs: dll.path}
+  Signed:           {wazuh: win.eventdata.signed,           ecs: file.code_signature.signed}
+  Signature:        {wazuh: win.eventdata.signature,        ecs: file.code_signature.subject_name}
+  DestinationIp:    {wazuh: win.eventdata.destinationIp,    ecs: destination.ip}
+  DestinationPort:  {wazuh: win.eventdata.destinationPort,  ecs: destination.port}
+  DestinationHostname: {wazuh: win.eventdata.destinationHostname, ecs: destination.domain}
+  SourceIp:         {wazuh: win.eventdata.sourceIp,         ecs: source.ip}
+  QueryName:        {wazuh: win.eventdata.queryName,        ecs: dns.question.name}
+  QueryResults:     {wazuh: win.eventdata.queryResults,     ecs: dns.answers}
