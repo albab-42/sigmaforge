@@ -1,6 +1,6 @@
 [project]
 name = "sigmaforge"
-version = "1.1.0"
+version = "3.0.0"
 description = "Rule conversion, dependency mapping and breakage analysis for Wazuh"
 requires-python = ">=3.9"
 dependencies = ["fastapi>=0.110", "uvicorn[standard]>=0.27", "pyyaml>=6.0", "pydantic>=2.5"]

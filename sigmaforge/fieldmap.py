@@ -68,11 +68,22 @@ class FieldMapper:
     def __init__(self, maps: List[FieldMap]):
         self.maps = maps
         self._reverse_cache: Dict[str, str] = {}
+        # Which maps claim a given field name. A field claimed by several
+        # maps (srcip, user) says nothing about which log source a rule
+        # belongs to, so only single-owner fields get a vote in inference.
+        owners: Dict[str, set] = {}
         for fm in maps:
             for sigma_name, spec in fm.fields.items():
-                for alias in (spec.wazuh, spec.ecs, spec.elastalert):
+                for alias in (spec.wazuh, spec.ecs, spec.elastalert, sigma_name):
                     if alias and alias not in self._reverse_cache:
                         self._reverse_cache[alias] = sigma_name
+                    if alias and fm.match:
+                        owners.setdefault(alias, set()).add(id(fm))
+        self._maps_by_id = {id(fm): fm for fm in maps}
+        self._owner_cache: Dict[str, "FieldMap"] = {
+            alias: self._maps_by_id[next(iter(ids))]
+            for alias, ids in owners.items() if len(ids) == 1
+        }
 
     # -- loading ----------------------------------------------------------
     @classmethod
@@ -119,6 +130,44 @@ class FieldMapper:
             if spec and spec.ecs:
                 return spec.ecs, True
         return sigma_field, False
+
+    def to_ecs_any(self, field: str) -> tuple[str, bool]:
+        """ECS lookup across every map, ignoring logsource.
+
+        Wazuh 4 rules carry no logsource -- they are anchored by decoder and
+        parent rule instead -- so a logsource-scoped lookup finds nothing and
+        the field silently keeps its pre-mapping name. That is worse than not
+        mapping at all, because the emitted name is then neither the Wazuh
+        name nor the ECS one. Searching every map fixes it: field names are
+        near enough unique across log sources that a global lookup is right
+        far more often than it is wrong, and anything genuinely ambiguous is
+        resolved by the logsource-scoped lookup that runs first.
+        """
+        sigma_field = self._reverse_cache.get(field, field)
+        for fm in self.maps:
+            spec = fm.fields.get(sigma_field)
+            if spec and spec.ecs:
+                return spec.ecs, True
+        return field, False
+
+    def infer_logsource(self, fields: List[str]) -> Dict[str, str]:
+        """Guess a logsource from the field names a rule matches on.
+
+        Data-driven: whichever map claims the most of the rule's fields wins,
+        and its own `match` block is the answer. Nothing is hardcoded, so a
+        SOC that adds a field map gets inference for it for free.
+        """
+        votes: Dict[int, int] = {}
+        for name in fields:
+            owner = self._owner_cache.get(name) or self._owner_cache.get(
+                self._reverse_cache.get(name, name))
+            if owner is not None:
+                votes[id(owner)] = votes.get(id(owner), 0) + 1
+        if not votes:
+            return {}
+        best_id = max(votes, key=lambda k: votes[k])
+        best = self._maps_by_id.get(best_id)
+        return dict(best.match[0]) if best and best.match else {}
 
     def to_sigma(self, other_field: str) -> str:
         """Reverse lookup, used when converting Wazuh XML back to Sigma."""

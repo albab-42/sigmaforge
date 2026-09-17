@@ -10,8 +10,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
-from typing import List
+import textwrap
+from typing import List, Optional
 
 from .service import Converter, Workspace, detect_format, load_settings
 
@@ -20,19 +22,96 @@ BOLD, DIM, RED, YELLOW, CYAN, GREEN, RESET = (
 )
 SEVERITY_COLOR = {"error": RED, "warning": YELLOW, "info": CYAN}
 
+# Set by main() from --color. "auto" resolves per stream.
+COLOR_MODE = "auto"
 
-def _no_color() -> bool:
-    return not sys.stdout.isatty() or os.environ.get("NO_COLOR")
+
+def _enable_windows_ansi() -> bool:
+    """Turn on ANSI escape handling in a Windows console.
+
+    Windows Terminal does this itself; the classic conhost that
+    `Administrator: Windows PowerShell` opens does not, and prints the escape
+    codes literally as `<-[33m`. Windows 10 1511 and later can switch it on
+    per handle, so ask, and report whether it worked.
+    """
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        ok = True
+        for handle_id in (-11, -12):  # stdout, stderr
+            handle = kernel32.GetStdHandle(handle_id)
+            mode = ctypes.c_ulong()
+            if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                continue  # redirected to a file or a pipe; nothing to enable
+            ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+            if not kernel32.SetConsoleMode(
+                handle, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+            ):
+                ok = False
+        return ok
+    except Exception:
+        return False
 
 
-def paint(text: str, color: str) -> str:
-    return text if _no_color() else f"{color}{text}{RESET}"
+def _no_color(stream=None) -> bool:
+    if COLOR_MODE == "never":
+        return True
+    if COLOR_MODE == "always":
+        return False
+    if os.environ.get("NO_COLOR"):
+        return True
+    if os.environ.get("TERM", "") == "dumb":
+        return True
+    stream = stream or sys.stdout
+    try:
+        if not stream.isatty():
+            return True
+    except (AttributeError, ValueError):
+        return True
+    # A Windows console that will not accept ANSI prints the raw escapes,
+    # which is far worse than plain text. Only colour if it accepted them.
+    if os.name == "nt" and not _WINDOWS_ANSI_OK:
+        return True
+    return False
+
+
+_WINDOWS_ANSI_OK = _enable_windows_ansi()
+
+
+def paint(text: str, color: str, stream=None) -> str:
+    return text if _no_color(stream) else f"{color}{text}{RESET}"
+
+
+def term_width(default: int = 100) -> int:
+    try:
+        width = shutil.get_terminal_size((default, 24)).columns
+    except Exception:
+        width = default
+    return max(60, min(width, 120))
+
+
+def wrap(text: str, indent: str = "", width: Optional[int] = None) -> str:
+    """Wrap to the console width with a hanging indent.
+
+    Unwrapped, a 300-character `check:` line breaks at whatever column the
+    console happens to end at and the notes become unreadable -- which is most
+    of why the raw output looked like noise.
+    """
+    limit = (width or term_width()) - len(indent)
+    lines = textwrap.wrap(text, width=max(30, limit)) or [""]
+    return "\n".join(indent + line for line in lines)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sigmaforge", description=__doc__.splitlines()[0])
     parser.add_argument("--settings", default=None, help="path to settings.yml")
     parser.add_argument("--base-dir", default=os.environ.get("SIGMAFORGE_HOME", "."))
+    parser.add_argument("--color", choices=["auto", "always", "never"], default="auto",
+                        help="colour output. 'auto' turns it off when the console cannot "
+                             "render ANSI, which is the default on classic Windows PowerShell")
     sub = parser.add_subparsers(dest="command", required=True)
 
     convert = sub.add_parser("convert", help="convert rules between formats")
@@ -105,45 +184,61 @@ def _read(path: str) -> str:
 
 
 SEVERITY_HEADING = {
-    "blocker": ("Must resolve", RED),
-    "attention": ("Confirm before deploy", YELLOW),
-    "info": ("For your information", CYAN),
+    "blocker": ("MUST RESOLVE", "deploying as-is means the rule is wrong or dead", RED),
+    "attention": ("CONFIRM BEFORE DEPLOY", "likely to bite, check it", YELLOW),
+    "info": ("NOTED", "context, no action needed", CYAN),
 }
 
+KIND_TAG = {"applied": "changed", "confirm": "verify", "manual": "by hand"}
 
-def print_dependencies(report, stream=sys.stderr) -> None:
-    """The Dependencies section, coloured by severity.
 
-    Goes to stderr so `sigmaforge convert ... > rules.xml` still produces a
+def print_dependencies(report, stream=sys.stderr, show_rules: bool = True) -> None:
+    """The Dependencies section, laid out for a terminal.
+
+    Written to stderr so `sigmaforge convert ... > rules.xml` still produces a
     clean file while the analyst reads the notes on screen.
     """
     if report is None:
         return
     items = report.sorted_items()
+    width = term_width()
+
+    def line(text=""):
+        print(text, file=stream)
+
     if not items:
-        print(paint("Dependencies: nothing to flag for this conversion.", GREEN), file=stream)
+        line(paint("Dependencies: nothing to flag for this conversion.", GREEN, stream))
         return
+
     counts = report.counts
-    print("", file=stream)
-    print(paint(f"Dependencies ({report.source_format} -> {report.target_format})", BOLD), file=stream)
-    print(paint(f"{counts['blocker']} to resolve, {counts['attention']} to confirm, "
-                f"{counts['info']} for information", DIM), file=stream)
+    line()
+    line(paint("=" * width, DIM, stream))
+    line(paint(f" DEPENDENCIES   {report.source_format} -> {report.target_format}", BOLD, stream))
+    summary = (f" {counts['blocker']} to resolve   "
+               f"{counts['attention']} to confirm   {counts['info']} noted")
+    line(paint(summary, DIM, stream))
+    line(paint("=" * width, DIM, stream))
+
     for severity in ("blocker", "attention", "info"):
         group = [i for i in items if i.severity == severity]
         if not group:
             continue
-        heading, colour = SEVERITY_HEADING[severity]
-        print("", file=stream)
-        print(paint(f"{heading}:", colour), file=stream)
+        heading, hint, colour = SEVERITY_HEADING[severity]
+        line()
+        line(paint(f"{heading}  ({len(group)})", colour, stream) + paint(f"  {hint}", DIM, stream))
+        line(paint("-" * width, DIM, stream))
         for item in group:
-            print(f"  - {paint('[' + item.code + ']', colour)} {item.note}", file=stream)
+            line()
+            tag = paint(f"  [{item.code}]", colour, stream)
+            line(f"{tag} {paint(KIND_TAG.get(item.kind, item.kind), DIM, stream)}")
+            line(wrap(item.note, indent="    ", width=width))
             if item.detail:
-                print(paint(f"      check: {item.detail}", DIM), file=stream)
-            if item.rules:
-                shown = ", ".join(item.rules[:6])
-                more = f" (+{len(item.rules) - 6} more)" if len(item.rules) > 6 else ""
-                print(paint(f"      rules: {shown}{more}", DIM), file=stream)
-    print("", file=stream)
+                line(paint(wrap("check: " + item.detail, indent="    ", width=width), DIM, stream))
+            if show_rules and item.rules:
+                shown = ", ".join(item.rules[:10])
+                more = f"  (+{len(item.rules) - 10} more)" if len(item.rules) > 10 else ""
+                line(paint(wrap(f"rules: {shown}{more}", indent="    ", width=width), DIM, stream))
+    line()
 
 
 def cmd_deps(args, converter: Converter) -> int:
@@ -398,6 +493,8 @@ def cmd_serve(args, converter: Converter) -> int:
 def main(argv: List[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    global COLOR_MODE
+    COLOR_MODE = args.color
     settings = load_settings(args.settings) if args.settings else load_settings(
         os.path.join(args.base_dir, "config/settings.yml")
     )

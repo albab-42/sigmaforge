@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Tuple
 
 import yaml
 
+from .collapse import collapse
 from .condition import (
     And,
     ConditionError,
@@ -243,6 +244,18 @@ def load_sigma(text: str) -> Tuple[List[Rule], List[str], List[str]]:
                         merged.append(existing + stamped)
                 expanded_alternatives = merged
 
+            # DNF is correct but profligate: an OR over the values of ONE
+            # field becomes one alternative per value, when Wazuh expresses
+            # that natively as `a|b|c` inside a single element. Merge those
+            # back before emitting rules.
+            expanded_alternatives, saved = collapse(expanded_alternatives)
+            if saved:
+                doc_warnings.append(
+                    f"{saved} of the {saved + len(expanded_alternatives)} condition alternatives "
+                    "differed only in the values of one field and were merged into an alternation, "
+                    "which is how the stock ruleset expresses the same thing"
+                )
+
             for alt_index, conditions in enumerate(expanded_alternatives):
                 rule = Rule(
                     title=title,
@@ -314,6 +327,26 @@ _MODIFIER_SUFFIX = {
 _SIGMA_NS = uuid.uuid5(uuid.NAMESPACE_URL, "https://sigmaforge.local/wazuh-rule")
 
 
+def _unique_sigma_id(rule: Rule, used: set) -> str:
+    """Deterministic, but never colliding.
+
+    Two rules sharing a Wazuh id (a defect the linter reports as ID002) would
+    otherwise derive the same UUID, and a Sigma repository would treat the
+    second as an update to the first and silently drop it.
+    """
+    base = _sigma_id(rule)
+    if base not in used:
+        used.add(base)
+        return base
+    index = 2
+    while True:
+        candidate = str(uuid.uuid5(_SIGMA_NS, f"{base}#dup{index}"))
+        if candidate not in used:
+            used.add(candidate)
+            return candidate
+        index += 1
+
+
 def _sigma_id(rule: Rule) -> str:
     # A rule that came from Sigma keeps the id it was published with.
     original = str((rule.raw or {}).get("id") or "")
@@ -329,6 +362,7 @@ def _sigma_id(rule: Rule) -> str:
 
 def dump_sigma(rules: List[Rule], mapper=None) -> str:
     """Emit Sigma YAML. Used for Wazuh XML -> Sigma and as a review artefact."""
+    used_ids: set = set()
     documents: List[str] = []
     for rule in rules:
         selection: Dict[str, Any] = {}
@@ -374,7 +408,7 @@ def dump_sigma(rules: List[Rule], mapper=None) -> str:
 
         doc: Dict[str, Any] = {
             "title": (rule.title or rule.description or f"wazuh-{rule.id}")[:256],
-            "id": _sigma_id(rule),
+            "id": _unique_sigma_id(rule, used_ids),
             "status": rule.status or "experimental",
             "description": rule.description,
             "references": rule.references,

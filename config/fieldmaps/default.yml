@@ -13,3 +13,39 @@ fields:
   url:      {wazuh: url,     ecs: url.original}
   hostname: {wazuh: hostname, ecs: host.name}
   program:  {wazuh: program_name, ecs: process.name}
+  # Cloud audit trails (aws/azure/gcp/m365/okta) and proxy logs. These arrive
+  # through Wazuh's JSON decoder, so the decoder field name is the JSON path.
+  eventName:        {wazuh: aws.eventName,        ecs: event.action}
+  eventSource:      {wazuh: aws.eventSource,      ecs: event.provider}
+  eventType:        {wazuh: aws.eventType,        ecs: event.kind}
+  errorCode:        {wazuh: aws.errorCode,        ecs: error.code}
+  errorMessage:     {wazuh: aws.errorMessage,     ecs: error.message}
+  userIdentity.type: {wazuh: aws.userIdentity.type}
+  userIdentity.arn: {wazuh: aws.userIdentity.arn, ecs: user.id}
+  sourceIPAddress:  {wazuh: aws.sourceIPAddress,  ecs: source.ip}
+  userAgent:        {wazuh: aws.userAgent,        ecs: user_agent.original}
+  awsRegion:        {wazuh: aws.awsRegion,        ecs: cloud.region}
+  operationName:    {wazuh: azure.operationName,  ecs: event.action}
+  operationNameValue: {wazuh: azure.operationName, ecs: event.action}
+  ResultType:       {wazuh: azure.resultType,     ecs: event.outcome}
+  riskEventType:    {wazuh: azure.riskEventType}
+  riskLevel:        {wazuh: azure.riskLevel}
+  properties.message: {wazuh: azure.properties.message}
+  category:         {wazuh: azure.category,       ecs: event.category}
+  ActivityDisplayName: {wazuh: azure.activityDisplayName, ecs: event.action}
+  Workload:         {wazuh: office365.Workload}
+  Operation:        {wazuh: office365.Operation,  ecs: event.action}
+  ClientIP:         {wazuh: office365.ClientIP,   ecs: source.ip}
+  UserId:           {wazuh: office365.UserId,     ecs: user.name}
+  displayname:      {wazuh: okta.displayName}
+  eventtype:        {wazuh: okta.eventType,       ecs: event.action}
+  # Proxy and web server field names (Sigma uses the W3C log column names).
+  c-uri:            {wazuh: url,                  ecs: url.original}
+  c-uri-query:      {wazuh: url,                  ecs: url.query}
+  c-useragent:      {wazuh: user_agent,           ecs: user_agent.original}
+  cs-method:        {wazuh: protocol,             ecs: http.request.method}
+  cs-host:          {wazuh: hostname,             ecs: url.domain}
+  cs-uri-query:     {wazuh: url,                  ecs: url.query}
+  sc-status:        {wazuh: id,                   ecs: http.response.status_code}
+  r-dns:            {wazuh: hostname,             ecs: destination.domain}
+  cs-bytes:         {wazuh: bytes,                ecs: http.request.bytes}

@@ -7,7 +7,7 @@ For whoever maintains SigmaForge after the person who set it up has moved on.
 ```bash
 git clone <repo> && cd sigmaforge
 make setup && source .venv/bin/activate
-make test                                    # 46 tests, should be green
+make test                                    # 77 tests, should be green
 sigmaforge lint tests/samples/wazuh_local_rules.xml
 ```
 

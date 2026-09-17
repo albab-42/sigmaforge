@@ -155,6 +155,7 @@ $("#do-convert").addEventListener("click", async () => {
     $("#out-stats").textContent = s.rules_in
       ? `${s.rules_in} in → ${s.rules_out} out · ${s.conditions} conditions · ${s.elapsed_ms}ms`
       : "";
+    renderVerdict(result);
     renderDependencies(result.dependencies);
     renderConvertDiagnostics(result);
   } catch (error) {
@@ -183,6 +184,54 @@ const KIND_LABEL = {
   manual: "needs hand work",
 };
 
+/* The verdict band.
+   Everything else in this interface is quiet so that this is not. An analyst
+   reading a conversion has exactly one decision to make -- can this be
+   deployed -- and the whole tool exists because a rule can look healthy and
+   be silently dead. So the band answers that in a sentence, in plain
+   language, before any of the detail. */
+
+function renderVerdict(result) {
+  const host = $("#convert-verdict");
+  const report = result && result.dependencies;
+  if (!report || !report.items) { host.hidden = true; return; }
+  const counts = report.counts || {};
+  const blockers = counts.blocker || 0;
+  const confirms = counts.attention || 0;
+  const rules = (result.stats && result.stats.rules_out) || 0;
+
+  let state, headline, detail;
+  if (blockers) {
+    state = "stop";
+    headline = blockers === 1
+      ? "One thing must be resolved before this is deployed"
+      : `${blockers} things must be resolved before this is deployed`;
+    detail = "As it stands, at least one rule is wrong or will never fire.";
+  } else if (confirms) {
+    state = "check";
+    headline = confirms === 1 ? "One thing to confirm" : `${confirms} things to confirm`;
+    detail = "Nothing is known to be broken. These are the assumptions worth testing first.";
+  } else {
+    state = "clear";
+    headline = "Nothing flagged";
+    detail = "Still test it against a real log before you trust it.";
+  }
+
+  host.hidden = false;
+  host.className = `verdict ${state}`;
+  host.innerHTML = `
+    <div class="verdict-mark" aria-hidden="true"></div>
+    <div class="verdict-text">
+      <p class="verdict-headline">${esc(headline)}</p>
+      <p class="verdict-detail">${esc(detail)}</p>
+    </div>
+    <dl class="verdict-counts">
+      <div><dt>rules written</dt><dd>${rules || "&ndash;"}</dd></div>
+      <div><dt>must resolve</dt><dd class="${blockers ? "n-stop" : ""}">${blockers}</dd></div>
+      <div><dt>to confirm</dt><dd class="${confirms ? "n-check" : ""}">${confirms}</dd></div>
+    </dl>`;
+}
+
 function renderDependencies(report) {
   const host = $("#convert-dependencies");
   if (!report || !report.items || !report.items.length) {
@@ -197,35 +246,57 @@ function renderDependencies(report) {
     ${counts.blocker ? `<span class="count err">${counts.blocker} to resolve</span>` : ""}
     ${counts.attention ? `<span class="count warn">${counts.attention} to confirm</span>` : ""}
     ${counts.info ? `<span class="count info">${counts.info} noted</span>` : ""}
+    <button class="btn ghost" id="deps-toggle-all">Collapse all</button>
     <button class="btn ghost" id="copy-deps">Copy as markdown</button>
   </div>`;
 
   for (const group of DEP_GROUPS) {
     const items = report.items.filter((i) => i.severity === group.severity);
     if (!items.length) continue;
-    html += `<div class="dep-group">
-      <div class="dep-group-head ${group.severity}">${group.label}
-        <span class="dep-group-hint">${group.hint}</span></div>`;
+    // Blockers open by default; the rest start collapsed so the whole
+    // section fits on screen and you can see what other groups exist.
+    const open = group.severity === "blocker";
+    html += `<details class="dep-group" data-sev="${group.severity}" ${open ? "open" : ""}>
+      <summary class="dep-group-head ${group.severity}">
+        <span class="dep-caret" aria-hidden="true"></span>
+        <span class="dep-group-title">${group.label}</span>
+        <span class="dep-group-count">${items.length}</span>
+        <span class="dep-group-hint">${group.hint}</span>
+      </summary>
+      <div class="dep-group-body">`;
     for (const item of items) {
-      const rules = (item.rules || []);
-      html += `<div class="dep ${item.severity}">
-        <div class="dep-line">
+      const rules = item.rules || [];
+      html += `<details class="dep ${item.severity}">
+        <summary class="dep-line">
+          <span class="dep-caret" aria-hidden="true"></span>
           <code class="dep-code">${esc(item.code)}</code>
           <span class="dep-kind">${esc(KIND_LABEL[item.kind] || item.kind)}</span>
           <span class="dep-note">${esc(item.note)}</span>
+          ${rules.length ? `<span class="dep-count">${rules.length} rule${rules.length > 1 ? "s" : ""}</span>` : ""}
+        </summary>
+        <div class="dep-body">
+          ${item.detail ? `<div class="dep-detail">${esc(item.detail)}</div>` : ""}
+          ${rules.length ? `<div class="dep-rules">${rules.map((r) =>
+              `<code>${esc(r)}</code>`).join(" ")}</div>` : ""}
         </div>
-        ${item.detail ? `<div class="dep-detail">${esc(item.detail)}</div>` : ""}
-        ${rules.length ? `<div class="dep-rules">${rules.slice(0, 12).map((r) =>
-            `<code>${esc(r)}</code>`).join(" ")}${rules.length > 12
-            ? ` <span class="muted">+${rules.length - 12} more</span>` : ""}</div>` : ""}
-      </div>`;
+      </details>`;
     }
-    html += "</div>";
+    html += "</div></details>";
   }
   host.innerHTML = html;
+
   $("#copy-deps").addEventListener("click", async () => {
     await navigator.clipboard.writeText(dependenciesAsMarkdown(report));
     toast("Dependencies copied as markdown");
+  });
+
+  const toggle = $("#deps-toggle-all");
+  toggle.addEventListener("click", () => {
+    const groups = $$("details.dep-group", host);
+    const anyOpen = groups.some((g) => g.open);
+    groups.forEach((g) => { g.open = !anyOpen; });
+    if (anyOpen) $$("details.dep", host).forEach((d) => { d.open = false; });
+    toggle.textContent = anyOpen ? "Expand all" : "Collapse all";
   });
 }
 

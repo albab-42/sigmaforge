@@ -24,3 +24,13 @@ fields:
   threat_name:   {wazuh: paloalto.ThreatID,    ecs: threat.indicator.name}
   url:           {wazuh: paloalto.URL,         ecs: url.original}
   user:          {wazuh: paloalto.SourceUser,  ecs: source.user.name}
+  # Seen in a production ruleset; the decoder emits these names directly.
+  source_address:      {wazuh: source_address,      ecs: source.ip}
+  destination_address: {wazuh: destination_address, ecs: destination.ip}
+  source_port:         {wazuh: source_port,         ecs: source.port}
+  destination_port:    {wazuh: destination_port,    ecs: destination.port}
+  content_type:        {wazuh: content_type,        ecs: http.response.mime_type}
+  severity:            {wazuh: severity,            ecs: event.severity}
+  inbound_interface:   {wazuh: inbound_interface,   ecs: observer.ingress.interface.name}
+  outbound_interface:  {wazuh: outbound_interface,  ecs: observer.egress.interface.name}
+  event_id:            {wazuh: event_id,            ecs: event.code}

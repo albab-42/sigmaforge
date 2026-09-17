@@ -1,14 +1,36 @@
 name: windows-sysmon
 priority: 5
+# SigmaHQ keys on `category`, not `service: sysmon` -- of 2,986 rules in the
+# upstream repo, the commonest logsource by a wide margin is
+# {product: windows, category: process_creation}. Matching only on the
+# service meant these translations were unreachable for almost every real
+# rule, so every Sysmon-backed category is listed here.
 match:
   - {product: windows, service: sysmon}
   - {product: windows, category: process_creation}
+  - {product: windows, category: process_terminated}
+  - {product: windows, category: process_access}
+  - {product: windows, category: process_tampering}
   - {product: windows, category: image_load}
+  - {product: windows, category: driver_load}
   - {product: windows, category: network_connection}
-  - {product: windows, category: file_event}
-  - {product: windows, category: registry_set}
-  - {product: windows, category: registry_event}
   - {product: windows, category: dns_query}
+  - {product: windows, category: file_event}
+  - {product: windows, category: file_change}
+  - {product: windows, category: file_delete}
+  - {product: windows, category: file_block_executable}
+  - {product: windows, category: create_stream_hash}
+  - {product: windows, category: create_remote_thread}
+  - {product: windows, category: raw_access_thread}
+  - {product: windows, category: registry_set}
+  - {product: windows, category: registry_add}
+  - {product: windows, category: registry_delete}
+  - {product: windows, category: registry_rename}
+  - {product: windows, category: registry_event}
+  - {product: windows, category: pipe_created}
+  - {product: windows, category: wmi_event}
+  - {product: windows, category: clipboard_capture}
+  - {product: windows, category: sysmon_status}
 wazuh:
   if_group: sysmon
   decoder: windows_eventchannel
@@ -35,7 +57,7 @@ fields:
   TargetObject:     {wazuh: win.eventdata.targetObject,     ecs: registry.path}
   Details:          {wazuh: win.eventdata.details,          ecs: registry.data.strings}
   ImageLoaded:      {wazuh: win.eventdata.imageLoaded,      ecs: dll.path}
-  Signed:           {wazuh: win.eventdata.signed,           ecs: file.code_signature.signed}
+  Signed:           {wazuh: win.eventdata.signed,           ecs: file.code_signature.exists}
   Signature:        {wazuh: win.eventdata.signature,        ecs: file.code_signature.subject_name}
   DestinationIp:    {wazuh: win.eventdata.destinationIp,    ecs: destination.ip}
   DestinationPort:  {wazuh: win.eventdata.destinationPort,  ecs: destination.port}
@@ -43,3 +65,42 @@ fields:
   SourceIp:         {wazuh: win.eventdata.sourceIp,         ecs: source.ip}
   QueryName:        {wazuh: win.eventdata.queryName,        ecs: dns.question.name}
   QueryResults:     {wazuh: win.eventdata.queryResults,     ecs: dns.answers}
+  ScriptBlockText:  {wazuh: win.eventdata.scriptBlockText,  note: no ECS equivalent in beta5}
+  # Added from the field frequency in the upstream Sigma corpus; these are
+  # the names that were failing to map, in descending order of how often
+  # they are actually used.
+  SourceImage:      {wazuh: win.eventdata.sourceImage,      ecs: process.executable}
+  TargetImage:      {wazuh: win.eventdata.targetImage,      ecs: process.target.executable}
+  SourceProcessGUID: {wazuh: win.eventdata.sourceProcessGuid, ecs: process.entity_id}
+  TargetProcessGUID: {wazuh: win.eventdata.targetProcessGuid}
+  SourceProcessId:  {wazuh: win.eventdata.sourceProcessId,  ecs: process.pid}
+  TargetProcessId:  {wazuh: win.eventdata.targetProcessId}
+  GrantedAccess:    {wazuh: win.eventdata.grantedAccess}
+  CallTrace:        {wazuh: win.eventdata.callTrace}
+  PipeName:         {wazuh: win.eventdata.pipeName,         ecs: file.name}
+  Initiated:        {wazuh: win.eventdata.initiated,        ecs: network.direction}
+  Protocol:         {wazuh: win.eventdata.protocol,         ecs: network.transport}
+  SourcePort:       {wazuh: win.eventdata.sourcePort,       ecs: source.port}
+  SourceHostname:   {wazuh: win.eventdata.sourceHostname,   ecs: source.domain}
+  Company:          {wazuh: win.eventdata.company,          ecs: process.pe.company}
+  Product:          {wazuh: win.eventdata.product,          ecs: process.pe.product}
+  Description:      {wazuh: win.eventdata.description,      ecs: process.pe.description}
+  FileVersion:      {wazuh: win.eventdata.fileVersion,      ecs: process.pe.file_version}
+  EventType:        {wazuh: win.eventdata.eventType}
+  ImagePath:        {wazuh: win.eventdata.imagePath,        ecs: process.executable}
+  ServiceFileName:  {wazuh: win.eventdata.serviceFileName,  ecs: process.executable}
+  ServiceName:      {wazuh: win.eventdata.serviceName,      ecs: service.name}
+  StartModule:      {wazuh: win.eventdata.startModule}
+  StartFunction:    {wazuh: win.eventdata.startFunction}
+  NewName:          {wazuh: win.eventdata.newName,          ecs: file.path}
+  Device:           {wazuh: win.eventdata.device}
+  Archived:         {wazuh: win.eventdata.archived}
+  IsExecutable:     {wazuh: win.eventdata.isExecutable}
+  Consumer:         {wazuh: win.eventdata.consumer}
+  Destination:      {wazuh: win.eventdata.destination}
+  Operation:        {wazuh: win.eventdata.operation}
+  Type:             {wazuh: win.eventdata.type}
+  Contents:         {wazuh: win.eventdata.contents}
+  LogonId:          {wazuh: win.eventdata.logonId}
+  TerminalSessionId: {wazuh: win.eventdata.terminalSessionId}
+  RuleName:         {wazuh: win.eventdata.ruleName,         ecs: rule.name}

@@ -3,26 +3,58 @@
    SOC network. Everything below is system stacks and hand-written CSS. */
 
 :root {
-  --ink: #101822;
-  --ink-deep: #0B1119;
-  --panel: #17212D;
-  --panel-hi: #1E2A38;
-  --line: #27374A;
-  --line-soft: #1F2C3B;
-  --text: #DDE6EF;
-  --muted: #8397AC;
-  --faint: #5B6C7E;
+  /* Rule sheet.
+     The ground is ink blue rather than near-black, and reading surfaces are
+     warm off-white, because the dependency notes are prose an analyst has to
+     read carefully on a night shift and long prose on black is hostile.
 
-  --signal: #F0A63C;          /* the one accent: indicator-lamp amber */
-  --signal-dim: #8A5F1F;
-  --ok: #56A775;
-  --warn: #E0A02F;
-  --high: #E0783C;
-  --crit: #D8524E;
-  --link: #63B3D6;
+     The deliberate constraint: severity is the ONLY chromatic system here.
+     There is no brand accent competing with it, so colour in this interface
+     always means risk and never decoration. */
+
+  --ink:        #1B2330;   /* ground */
+  --ink-deep:   #141B26;   /* wells: code, canvas */
+  --ink-raised: #232D3D;   /* controls */
+  --rule:       #33404F;   /* structural lines */
+  --rule-soft:  #26303D;
+
+  --paper:      #EDE9E1;   /* reading surface */
+  --paper-edge: #D8D2C6;
+  --graphite:   #2A2F36;   /* text on paper */
+  --graphite-2: #5A626C;   /* secondary on paper */
+
+  --on-ink:     #DCE3EB;
+  --on-ink-2:   #93A1B2;
+  --on-ink-3:   #64748B;
+
+  /* Wazuh levels 0-16, collapsed to the four verdicts an analyst acts on. */
+  --sev-none:   #4E9E7A;
+  --sev-low:    #C9A227;
+  --sev-mid:    #D2803C;
+  --sev-high:   #C5534E;
+  --sev-info:   #5E8CA8;
+
+  /* Retained names, remapped onto the sheet palette. */
+  --panel: var(--ink-raised);
+  --panel-hi: #2B3646;
+  --line: var(--rule);
+  --line-soft: var(--rule-soft);
+  --text: var(--on-ink);
+  --muted: var(--on-ink-2);
+  --faint: var(--on-ink-3);
+  --signal: var(--sev-info);
+  --signal-dim: #3C5B70;
+  --ok: var(--sev-none);
+  --warn: var(--sev-low);
+  --high: var(--sev-mid);
+  --crit: var(--sev-high);
+  --link: var(--sev-info);
 
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
   --sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  /* Dependency notes are prose, not chrome. A serif signals "read this"
+     and holds up better at small sizes over several lines. */
+  --serif: ui-serif, Charter, "Bitstream Charter", "Source Serif 4", Georgia, serif;
 
   --rail: 92px;
   --r: 3px;
@@ -350,47 +382,83 @@ textarea.code::placeholder { color: var(--faint); }
   background: var(--ink-deep);
   border-bottom: 1px solid var(--line-soft);
 }
-.deps-head h3 { margin: 0; font-size: 13px; letter-spacing: 0.04em; text-transform: uppercase; }
+.deps-head h3 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 0; }
 .deps-route { font-family: var(--mono); font-size: 12px; color: var(--signal); }
 
-.dep-group { padding: 8px 16px 2px; }
+/* Groups and individual notes are <details>, so a long section collapses to
+   its headings and you can see what other groups exist without scrolling
+   past forty rule ids. Blockers open by default; everything else starts shut. */
+.dep-group { padding: 2px 16px; border-bottom: 1px solid var(--line-soft); }
+.dep-group:last-of-type { border-bottom: 0; }
+.dep-group > summary,
+.dep > summary { cursor: pointer; list-style: none; user-select: none; }
+.dep-group > summary::-webkit-details-marker,
+.dep > summary::-webkit-details-marker { display: none; }
+
+.dep-caret {
+  display: inline-block; width: 9px; flex: 0 0 9px;
+  border-left: 5px solid currentColor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transform: translateY(1px);
+  transition: transform 0.12s ease;
+  opacity: 0.7;
+}
+details[open] > summary .dep-caret { transform: rotate(90deg) translateX(1px); }
+
 .dep-group-head {
   font-size: 12px; font-weight: 600; letter-spacing: 0.03em;
-  padding: 4px 0 6px;
-  display: flex; align-items: baseline; gap: 8px;
+  padding: 9px 0;
+  display: flex; align-items: center; gap: 8px;
 }
+.dep-group-head:hover { color: var(--text); }
 .dep-group-head.blocker { color: var(--crit); }
 .dep-group-head.attention { color: var(--warn); }
 .dep-group-head.info { color: var(--link); }
+.dep-group-count {
+  font-family: var(--mono); font-size: 11px; font-weight: 400;
+  background: var(--panel); color: var(--text);
+  padding: 0 6px; border-radius: 9px;
+}
 .dep-group-hint { font-weight: 400; color: var(--faint); font-size: 11px; }
+.dep-group-body { padding: 2px 0 8px 4px; }
 
 .dep {
   border-left: 2px solid var(--line);
-  padding: 7px 0 7px 10px;
-  margin-bottom: 6px;
+  padding: 0 0 0 10px;
+  margin-bottom: 4px;
 }
 .dep.blocker { border-left-color: var(--crit); }
 .dep.attention { border-left-color: var(--warn); }
 .dep.info { border-left-color: var(--link); }
 
-.dep-line { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.dep-line {
+  display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;
+  padding: 6px 0;
+}
+.dep-line:hover { background: rgba(255, 255, 255, 0.02); }
 .dep-code {
   font-family: var(--mono); font-size: 11px;
   background: var(--panel); color: var(--text);
   padding: 1px 5px; border-radius: 2px; white-space: nowrap;
 }
 .dep-kind {
-  font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em;
+  font-size: 11px; letter-spacing: 0; font-style: italic;
   color: var(--faint); white-space: nowrap;
 }
 .dep-note { flex: 1 1 340px; line-height: 1.45; }
+.dep-count {
+  font-family: var(--mono); font-size: 10px; color: var(--faint);
+  white-space: nowrap;
+}
+.dep-body { padding: 0 0 8px 17px; }
 .dep-detail {
   color: var(--muted); font-size: 12px; line-height: 1.5;
-  margin: 4px 0 0 0; padding-left: 2px;
+  margin: 0 0 6px 0;
   border-left: 1px dashed var(--line-soft);
   padding-left: 8px;
 }
-.dep-rules { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 4px; }
+.dep-rules { display: flex; flex-wrap: wrap; gap: 4px; }
 .dep-rules code {
   font-family: var(--mono); font-size: 11px;
   background: var(--panel); color: var(--muted);
@@ -414,3 +482,77 @@ textarea.code::placeholder { color: var(--faint); }
 }
 .scope-hint.empty { color: var(--warn); }
 .scope-hint:empty { display: none; }
+
+/* --------------------------------------------------------------- verdict
+   The one loud element. A band, not a card: it spans the full width between
+   the converted output and the detail below it, so it cannot be skimmed past.
+   Paper rather than ink, because this is the part you read and act on, and
+   because the contrast against the dark panes above and below is what makes
+   it the first thing your eye lands on. */
+
+.verdict {
+  display: grid;
+  grid-template-columns: 4px 1fr auto;
+  align-items: center;
+  gap: 18px;
+  background: var(--paper);
+  color: var(--graphite);
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--paper-edge);
+  padding: 0;
+}
+.verdict[hidden] { display: none; }
+
+.verdict-mark { align-self: stretch; background: var(--sev-info); }
+.verdict.stop  .verdict-mark { background: var(--sev-high); }
+.verdict.check .verdict-mark { background: var(--sev-low); }
+.verdict.clear .verdict-mark { background: var(--sev-none); }
+
+.verdict-text { padding: 13px 0; }
+.verdict-headline {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 17px;
+  line-height: 1.3;
+  color: var(--graphite);
+}
+.verdict-detail {
+  margin: 3px 0 0;
+  font-family: var(--serif);
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--graphite-2);
+  max-width: 68ch;
+}
+
+.verdict-counts { display: flex; gap: 26px; margin: 0; padding: 0 20px 0 0; }
+.verdict-counts div { text-align: right; }
+.verdict-counts dt {
+  font-size: 11.5px;
+  color: var(--graphite-2);
+  white-space: nowrap;
+}
+.verdict-counts dd {
+  margin: 1px 0 0;
+  font-family: var(--mono);
+  font-size: 21px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  color: var(--graphite);
+}
+.verdict-counts dd.n-stop  { color: var(--sev-high); }
+.verdict-counts dd.n-check { color: var(--sev-mid); }
+
+@media (max-width: 820px) {
+  .verdict { grid-template-columns: 4px 1fr; }
+  .verdict-counts { grid-column: 2; padding: 0 0 13px; justify-content: flex-start; gap: 20px; }
+  .verdict-counts div { text-align: left; }
+}
+
+/* Dependency notes are prose. Set them as prose. */
+.dep-note { font-family: var(--serif); font-size: 14px; line-height: 1.5; }
+.dep-detail { font-family: var(--serif); font-size: 13px; line-height: 1.55; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dep-caret { transition: none; }
+}

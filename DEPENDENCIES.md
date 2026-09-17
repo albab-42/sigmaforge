@@ -112,6 +112,13 @@ alone gives you the base match, not the detection built on it; if the parent
 is level 0 or `noalert` it never raised an alert in Wazuh either. Convert the
 children instead and let folding pull the parent in.
 
+**`ANCHOR-INFERRED`** — Sigma rules have no parent, so each converted rule was
+anchored to the stock Wazuh rule that already decodes that log source, using
+`config/logsources.yml`. A `category: process_creation` rule gets
+`if_group sysmon_event1`; a `service: security` rule gets `if_sid 60001`.
+The anchor decides which events the rule ever sees, so check it against your
+own ruleset — particularly if you have overwritten or renamed stock groups.
+
 **`PARENT-NONE`** — a rule generated for Wazuh has no `if_sid`, `if_group` or
 `decoded_as`, so the manager evaluates it against every event from every
 agent. Both a performance problem on a busy manager and a false-positive
@@ -262,6 +269,15 @@ schemas for decoders, filters and outputs but **not yet for rules**, so this
 is an informed extrapolation. Export a shipped asset from the build you pin in
 staging, diff it against the output, and adjust `config/wazuh5_schema.yml`.
 
+**`W5-CHECK-INVALID`** — a condition contains a bracket or a comma, which the
+engine's helper-call syntax cannot carry. The schema matches a helper call as
+`name(...)` with no closing bracket inside the arguments, so a regex like
+`C:\\(WINDOWS|Windows)\\(system32|System32)\\` cannot be written that way at
+all. These assets are **rejected at load time**, not loaded imperfectly.
+Rewrite the pattern without groups — a character class, or two separate
+conditions — or hold those rules back and port them by hand. Common in tuned
+rulesets, where exclusion patterns accumulate alternations over time.
+
 **`W5-HELPERS`** — Wazuh 5 checks are helper calls and the semantics do not map
 one-to-one onto Wazuh 4 elements. `string_equal` is byte-for-byte,
 `contains`/`starts_with`/`ends_with` are literal substrings, `regex_match` is
@@ -300,6 +316,19 @@ were extracted. The converted rule currently detects *less* than the original.
 
 **`EA-NO-TERMS`** — no `field:value` terms could be recognised, so the rule has
 no conditions. Probably ranges, wildcards on field names, or nested queries.
+
+## Lint codes worth knowing
+
+The linter has its own codes, reported by `sigmaforge lint` rather than in the
+Dependencies section. One is worth naming here because it catches the failure
+this whole tool was built around:
+
+**`CR007`** — `if_matched_sid` points at a **stock** rule that never alerts on
+its own (level 0, or a pure grouping rule). Correlation counts alerts, not
+matches, so the chain stays silent no matter how many events arrive, and the
+manager reports nothing wrong. The bundled stock index answers this without
+you having to load `/var/ossec/ruleset/rules` first. `CR005` is the same
+check against a rule in your own loaded set.
 
 ## Deployment
 

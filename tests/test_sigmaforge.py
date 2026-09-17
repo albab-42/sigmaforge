@@ -323,11 +323,25 @@ def test_parent_conditions_are_folded_into_flat_formats(converter):
     assert "Image" in child
 
 
-def test_folding_is_reported_and_unresolved_parents_are_flagged(converter):
+def test_folding_is_reported_and_stock_parents_resolve(converter):
+    """60009 is a stock rule, so the bundled index resolves it with no setup."""
     result = converter.convert(PARENT_CHAIN_XML, "wazuh-xml", "sigma", "local_rules.xml")
     codes = {i.code for i in result.dependencies.items}
     assert "PARENT-FOLD" in codes           # 130800 folded into 130801
-    assert "PARENT-UNRESOLVED" in codes     # stock rule 60009 was not loaded
+    assert "PARENT-CONTEXT" in codes        # 60009 came from the bundled stock index
+    assert "PARENT-UNRESOLVED" not in codes
+
+
+def test_parents_outside_the_stock_ruleset_are_still_flagged(converter):
+    xml = """<group name="local,">
+      <rule id="130810" level="9">
+        <if_sid>987654</if_sid>
+        <field name="srcip">^10\\.</field>
+        <description>parent nobody has</description>
+      </rule>
+    </group>"""
+    result = converter.convert(xml, "wazuh-xml", "sigma", "local_rules.xml")
+    assert "PARENT-UNRESOLVED" in {i.code for i in result.dependencies.items}
 
 
 def test_folding_can_be_turned_off(converter):
@@ -458,15 +472,25 @@ def _stock(converter):
 
 def test_parent_resolves_from_loaded_scope(converter):
     """The graph the Explore view builds is the index Convert looks parents up in."""
-    without = converter.convert(LOCAL_XML, "wazuh-xml", "sigma", "local.xml")
-    with_scope = converter.convert(LOCAL_XML, "wazuh-xml", "sigma", "local.xml",
-                                   scope=_stock(converter))
+    no_stock = Converter({"use_stock_rules": False}, base_dir=converter.base_dir)
+    without = no_stock.convert(LOCAL_XML, "wazuh-xml", "sigma", "local.xml")
+    with_scope = no_stock.convert(LOCAL_XML, "wazuh-xml", "sigma", "local.xml",
+                                  scope=_stock(no_stock))
 
     assert "illegal user" not in without.output
     assert "illegal user" in with_scope.output, "parent condition was not resolved from scope"
     # the logsource anchor lives on the topmost stock parent
     assert "decoder: sshd" in with_scope.output
     assert "decoder: sshd" not in without.output
+
+
+def test_bundled_stock_index_resolves_without_any_setup(converter):
+    """5710 is a stock rule. The whole point of bundling the index is that an
+    analyst does not have to go and find /var/ossec/ruleset/rules first."""
+    result = converter.convert(LOCAL_XML, "wazuh-xml", "sigma", "local.xml")
+    assert "illegal user" in result.output
+    assert "decoder: sshd" in result.output
+    assert len(converter.stock) > 4000
 
 
 def test_scope_resolution_is_reported(converter):
@@ -536,3 +560,298 @@ def test_whole_line_matches_become_sigma_keywords(converter):
     result = converter.convert(STOCK_XML, "wazuh-xml", "sigma", "stock.xml")
     assert "keywords:" in result.output
     assert "_keyword" not in result.output, "internal field name leaked into the output"
+
+
+# ------------------------------------------------- real-ruleset regressions
+# Each of these is a bug found by converting a production local_rules.xml.
+
+
+def test_wazuh_fields_reach_ecs_without_a_logsource(converter):
+    """Wazuh 4 rules carry no logsource, which used to make every ECS lookup
+    miss and leave the SIGMA name in the output -- neither Wazuh nor ECS."""
+    mapper = converter.mapper
+    for wazuh_name, expected in [
+        ("win.eventdata.image", "process.executable"),
+        ("win.system.eventID", "event.code"),
+        ("win.eventdata.commandLine", "process.command_line"),
+        ("win.eventdata.targetFilename", "file.path"),
+    ]:
+        got, mapped = mapper.to_ecs_any(wazuh_name)
+        assert mapped and got == expected, f"{wazuh_name} -> {got}"
+
+
+def test_unmappable_fields_keep_their_original_name(converter):
+    """Better an unmapped field the analyst recognises than a half-translated
+    one that silently means nothing."""
+    xml = """<group name="local,">
+      <rule id="130900" level="7">
+        <field name="win.eventdata.scriptBlockText">Invoke-Mimikatz</field>
+        <description>custom field</description>
+      </rule>
+    </group>"""
+    result = converter.convert(xml, "wazuh-xml", "wazuh5-yaml")
+    assert "win.eventdata.scriptBlockText" in result.output
+    assert "ScriptBlockText:" not in result.output  # the Sigma name must not leak
+
+
+def test_logsource_is_inferred_from_distinctive_fields(converter):
+    mapper = converter.mapper
+    assert mapper.infer_logsource(
+        ["win.eventdata.image", "win.system.eventID"]) == {"product": "windows", "service": "sysmon"}
+    # a field every log source has says nothing, so infer nothing
+    assert mapper.infer_logsource(["srcip"]) == {}
+    assert mapper.infer_logsource(["no.such.field"]) == {}
+
+
+def test_asset_names_are_unique(converter):
+    """`name` is the engine catalog's primary key; a collision means one asset
+    silently replaces the other."""
+    xml = """<group name="local,">
+      <rule id="130910" level="5"><field name="srcip">^10\\\\.</field>
+        <description>Blacklisted IP connection attempt</description></rule>
+      <rule id="130911" level="5"><field name="srcip">^192\\\\.</field>
+        <description>Blacklisted IP connection attempt</description></rule>
+    </group>"""
+    result = converter.convert(xml, "wazuh-xml", "wazuh5-yaml")
+    import yaml as _yaml
+    names = [d["name"] for d in _yaml.safe_load_all(result.output) if isinstance(d, dict)]
+    assert len(names) == 2 and len(set(names)) == 2, names
+
+
+def test_bracketed_values_are_a_blocker_not_a_buried_warning(converter):
+    """The engine matches helper calls as name(...) with no bracket inside, so
+    these assets are rejected at load rather than loaded imperfectly."""
+    xml = """<group name="local,">
+      <rule id="130920" level="5">
+        <field name="win.eventdata.commandLine" type="pcre2">C:\\\\\\\\(WINDOWS|Windows)\\\\\\\\x.exe</field>
+        <description>bracketed exclusion</description>
+      </rule>
+    </group>"""
+    result = converter.convert(xml, "wazuh-xml", "wazuh5-yaml")
+    item = {i.code: i for i in result.dependencies.items}.get("W5-CHECK-INVALID")
+    assert item is not None and item.severity == "blocker"
+
+
+def test_pcre2_fields_are_not_flagged_as_os_regex(converter):
+    """<field> defaults to OS_Regex but type="pcre2" makes it real PCRE2;
+    flagging those too made the note cry wolf on a tuned ruleset."""
+    pcre2 = """<group name="local,"><rule id="130930" level="5">
+        <field name="srcip" type="pcre2">^10\\\\.</field>
+        <description>pcre2 field</description></rule></group>"""
+    osregex = """<group name="local,"><rule id="130931" level="5">
+        <field name="srcip">^10\\\\.</field>
+        <description>os_regex field</description></rule></group>"""
+    assert "MATCH-REGEX-OSREGEX" not in {
+        i.code for i in converter.convert(pcre2, "wazuh-xml", "sigma").dependencies.items}
+    assert "MATCH-REGEX-OSREGEX" in {
+        i.code for i in converter.convert(osregex, "wazuh-xml", "sigma").dependencies.items}
+
+
+def test_warnings_are_deduplicated(converter):
+    xml = """<group name="local,">
+      <rule id="130940" level="5"><field name="a.b">x</field><description>one</description></rule>
+      <rule id="130941" level="5"><field name="a.b">y</field><description>two</description></rule>
+      <rule id="130942" level="5"><field name="a.b">z</field><description>three</description></rule>
+    </group>"""
+    result = converter.convert(xml, "wazuh-xml", "wazuh5-yaml")
+    assert len(result.warnings) == len(set(result.warnings))
+
+
+def test_duplicate_rule_ids_are_not_merged(converter):
+    """Two rules sharing an id is a defect (lint ID002), not an OR variant.
+    Merging them into one asset conflates two detections and loses metadata."""
+    xml = """<group name="local,">
+      <rule id="100201" level="7">
+        <field name="srcip">^10\\\\.</field>
+        <description>File added to /root directory</description>
+      </rule>
+      <rule id="100201" level="9">
+        <field name="srcip">^192\\\\.</field>
+        <description>Executable dropped a file in Temp</description>
+        <mitre><id>T1570</id></mitre>
+      </rule>
+    </group>"""
+    result = converter.convert(xml, "wazuh-xml", "wazuh5-yaml")
+    import yaml as _yaml
+    assets = [d for d in _yaml.safe_load_all(result.output) if isinstance(d, dict)]
+    assert len(assets) == 2, "duplicate ids were merged into one asset"
+    assert "T1570" in result.output, "the second rule's MITRE technique was lost"
+    assert any("defined more than once" in w for w in result.warnings)
+
+
+def test_only_real_dnf_variants_recombine(converter):
+    """The OR recombination must key on variant_of, not on the rule id."""
+    result = converter.convert(read("sigma_sysmon_lolbin.yml"), "sigma", "wazuh5-yaml")
+    import yaml as _yaml
+    assets = [d for d in _yaml.safe_load_all(result.output) if isinstance(d, dict)]
+    assert len(assets) == 1, "a split Sigma rule should come back as one Wazuh 5 asset"
+    assert "LOGIC-OR5" in {i.code for i in result.dependencies.items}
+
+
+def test_case_insensitive_flag_survives_wazuh5_conversion(converter):
+    """RE2 supports (?i). Stripping it for tidiness makes a negated exclusion
+    case-sensitive, so the exclusion stops suppressing and the rule fires on
+    everything it was tuned to ignore."""
+    xml = """<group name="local,">
+      <rule id="130950" level="7">
+        <field name="win.eventdata.targetFilename" type="pcre2" negate="yes">(?i)C:\\\\\\\\Windows\\\\\\\\x.dll</field>
+        <description>tuned exclusion</description>
+      </rule>
+    </group>"""
+    result = converter.convert(xml, "wazuh-xml", "wazuh5-yaml")
+    assert "(?i)" in result.output, "case-insensitivity was silently dropped"
+    assert "regex_not_match" in result.output
+
+
+def test_inferred_logsource_picks_the_right_engine_parent(converter):
+    xml = """<group name="local,">
+      <rule id="130960" level="7">
+        <field name="win.system.eventID">^4625$</field>
+        <field name="win.eventdata.image">x.exe</field>
+        <description>windows rule with no decoded_as</description>
+      </rule>
+    </group>"""
+    result = converter.convert(xml, "wazuh-xml", "wazuh5-yaml")
+    assert "decoder/windows-event/0" in result.output
+
+
+def test_sigma_ids_never_collide(converter):
+    """Two rules with the same Wazuh id must not derive the same UUID, or a
+    Sigma repository treats the second as an update and drops it."""
+    xml = """<group name="local,">
+      <rule id="100201" level="7"><field name="srcip">^10\\\\.</field>
+        <description>first</description></rule>
+      <rule id="100201" level="9"><field name="srcip">^192\\\\.</field>
+        <description>second</description></rule>
+    </group>"""
+    out = converter.convert(xml, "wazuh-xml", "sigma").output
+    ids = [l.split("id:", 1)[1].strip() for l in out.splitlines() if l.startswith("id:")]
+    assert len(ids) == 2 and len(set(ids)) == 2, ids
+
+
+# ------------------------------------------------------- v3 corpus findings
+# Each of these came from running the upstream Sigma repo (2,986 rules), the
+# Wazuh stock ruleset (4,285 rules) and 413 ElastAlert rules through the
+# converter. Synthetic tests had missed all of them.
+
+
+def test_value_level_or_does_not_explode_into_many_rules(converter):
+    """A 40-entry keyword list is ONE rule with an alternation, not 40 rules.
+    The upstream rule win_av_relevant_match.yml produced 414 Wazuh rules
+    before this; the stock ruleset expresses the same thing as `a|b|c`."""
+    keywords = "\n".join(f"    - 'malware sample {i}'" for i in range(40))
+    sigma = f"""title: Big keyword list
+logsource:
+  product: windows
+  service: application
+detection:
+  keywords:
+{keywords}
+  condition: keywords
+"""
+    result = converter.convert(sigma, "sigma", "wazuh-xml")
+    assert len(result.rules) == 1, f"expanded to {len(result.rules)} rules"
+    assert result.output.count("<rule ") == 1
+
+
+def test_structural_or_still_splits(converter):
+    """OR between DIFFERENT fields genuinely cannot be one Wazuh rule, so the
+    collapse must not over-merge and quietly change the logic."""
+    sigma = """title: Structural or
+logsource: {product: windows, category: process_creation}
+detection:
+  a:
+    Image|endswith: '\\\\evil.exe'
+  b:
+    CommandLine|contains: 'whoami'
+  condition: a or b
+"""
+    result = converter.convert(sigma, "sigma", "wazuh-xml")
+    assert len(result.rules) == 2
+
+
+def test_sigma_rules_are_anchored_to_stock_parents(converter):
+    """An unanchored Wazuh rule runs against every event on every agent."""
+    cases = {
+        "process_creation": "sysmon_event1",
+        "registry_set": "sysmon_event_13",
+        "file_event": "sysmon_event_11",
+        "dns_query": "sysmon_event_22",
+    }
+    for category, expected_group in cases.items():
+        sigma = f"""title: anchor {category}
+logsource: {{product: windows, category: {category}}}
+detection:
+  sel: {{TargetObject|contains: 'x'}}
+  condition: sel
+"""
+        out = converter.convert(sigma, "sigma", "wazuh-xml").output
+        assert f"<if_group>{expected_group}</if_group>" in out, f"{category} -> {out[:200]}"
+
+
+def test_sysmon_group_naming_inconsistency_is_respected(converter):
+    """Stock names events 1-9 `sysmon_event1` and 10+ `sysmon_event_10`.
+    Getting it wrong gives an if_group that silently never matches."""
+    index = converter.logsources
+    assert index.resolve({"product": "windows", "category": "image_load"}).if_group == "sysmon_event7"
+    assert index.resolve({"product": "windows", "category": "process_access"}).if_group == "sysmon_event_10"
+
+
+def test_wazuh_rule_variables_are_expanded(converter):
+    """16 of the 163 stock files use <var>, including win-security and
+    win-sysmon. int('$MS_FREQ') is how this surfaced."""
+    xml = """<var name="MS_FREQ">8</var>
+<group name="local,">
+  <rule id="130970" level="10" frequency="$MS_FREQ" timeframe="240">
+    <if_matched_sid>60122</if_matched_sid>
+    <description>uses a variable</description>
+  </rule>
+</group>"""
+    rules, warnings, errors = converter.read(xml, "wazuh-xml", "vars.xml")
+    assert not errors, errors
+    assert rules[0].correlation.frequency == 8
+
+
+def test_escaped_angle_brackets_in_patterns_parse(converter):
+    """Wazuh's own shipped ruleset contains `\\<\\w+\\>` inside a regex, which
+    is not legal XML. Its loader tolerates it; a strict parser does not."""
+    xml = r"""<group name="local,">
+  <rule id="130971" level="9">
+    <regex type="pcre2">Set-.+Url.+\<\w+.*\>.*?\</\w+\></regex>
+    <description>proxylogon style pattern</description>
+  </rule>
+</group>"""
+    rules, warnings, errors = converter.read(xml, "wazuh-xml", "proxylogon.xml")
+    assert not errors, errors
+    assert rules and rules[0].conditions
+    assert any("not legal XML" in w for w in warnings)
+
+
+def test_stock_index_is_bundled_and_indexed(converter):
+    assert len(converter.stock) > 4000
+    assert converter.stock.has("61603")                      # sysmon event 1
+    assert "sysmon_event1" in converter.stock.groups("61603")
+    assert converter.stock.level("60001") == 0               # grouping rule
+    assert converter.stock.get("5710").conditions            # has real conditions
+
+
+def test_correlation_on_a_silent_stock_parent_is_an_error(converter):
+    """The production failure this tool exists for: a chain that stays quiet
+    while the manager reports nothing wrong."""
+    from sigmaforge.service import Workspace
+
+    workspace = Workspace(converter)
+    workspace.load_text(
+        '<group name="local,"><rule id="130972" level="12" frequency="5" timeframe="300">'
+        "<if_matched_sid>60001</if_matched_sid><description>silent chain</description>"
+        "</rule></group>", "local_rules.xml")
+    findings = {f.code for f in workspace.lint().findings}
+    assert "CR007" in findings
+
+
+def test_partial_settings_keep_the_defaults(converter):
+    from sigmaforge.service import Converter as C
+
+    partial = C({"use_stock_rules": False}, base_dir=converter.base_dir)
+    assert partial.settings["fieldmaps"]          # not wiped by the override
+    assert len(partial.stock) == 0

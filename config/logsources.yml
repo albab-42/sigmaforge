@@ -1,0 +1,257 @@
+# Sigma logsource -> Wazuh anchor.
+#
+# A Wazuh rule with no <if_sid>, <if_group> or <decoded_as> is evaluated
+# against every event from every agent. It is slow on a busy manager and it
+# will happily match the same string arriving from an unrelated log, so an
+# unanchored rule is both a performance problem and a false-positive source.
+# Sigma rules carry no anchor -- they say `logsource: {product: windows,
+# category: process_creation}` and leave it to the backend -- so SigmaForge
+# has to supply one.
+#
+# Every id and group below was read out of the Wazuh stock ruleset rather
+# than remembered:
+#
+#   0575-win-base_rules.xml    60000 decoded_as windows_eventchannel
+#                              60001 channel Security
+#                              60002 channel System
+#                              60003 channel Application
+#   0595-win-sysmon_rules.xml  61603 .. 61655, groups sysmon_event1 ..
+#                              sysmon_event_26
+#
+# Note the inconsistency in the stock group names, which is a real trap:
+# events 1-9 are `sysmon_event1` with no underscore, events 10 and up are
+# `sysmon_event_10` with one. Getting it wrong gives you an if_group that
+# never matches and a rule that never fires, with no error anywhere.
+#
+# `fieldmap` names the field map to prefer for this log source, so the
+# category (which is what SigmaHQ actually keys on) selects the right field
+# translations.
+
+version: 1
+source: wazuh/wazuh stock ruleset, 4.x
+
+# Checked in order; first match wins. Put the specific ones first.
+entries:
+
+  # -- Sysmon, by event id ------------------------------------------------
+  - match: {product: windows, category: process_creation}
+    wazuh: {if_group: sysmon_event1}
+    wazuh5_parent: decoder/windows-event/0
+    fieldmap: sysmon
+    note: Sysmon event 1, stock parent 61603
+
+  - match: {product: windows, category: process_terminated}
+    wazuh: {if_group: sysmon_event5}
+    fieldmap: sysmon
+    note: Sysmon event 5
+
+  - match: {product: windows, category: network_connection}
+    wazuh: {if_group: sysmon_event3}
+    fieldmap: sysmon
+    note: Sysmon event 3, stock parent 61605
+
+  - match: {product: windows, category: driver_load}
+    wazuh: {if_group: sysmon_event6}
+    fieldmap: sysmon
+    note: Sysmon event 6
+
+  - match: {product: windows, category: image_load}
+    wazuh: {if_group: sysmon_event7}
+    fieldmap: sysmon
+    note: Sysmon event 7, stock parent 61609
+
+  - match: {product: windows, category: create_remote_thread}
+    wazuh: {if_group: sysmon_event8}
+    fieldmap: sysmon
+    note: Sysmon event 8
+
+  - match: {product: windows, category: raw_access_thread}
+    wazuh: {if_group: sysmon_event9}
+    fieldmap: sysmon
+    note: Sysmon event 9
+
+  - match: {product: windows, category: process_access}
+    wazuh: {if_group: sysmon_event_10}
+    fieldmap: sysmon
+    note: Sysmon event 10, stock parent 61612
+
+  - match: {product: windows, category: file_event}
+    wazuh: {if_group: sysmon_event_11}
+    fieldmap: sysmon
+    note: Sysmon event 11, stock parent 61613
+
+  - match: {product: windows, category: file_change}
+    wazuh: {if_group: sysmon_event_11}
+    fieldmap: sysmon
+
+  - match: {product: windows, category: registry_add}
+    wazuh: {if_group: sysmon_event_12}
+    fieldmap: sysmon
+    note: Sysmon event 12, key create and delete
+
+  - match: {product: windows, category: registry_delete}
+    wazuh: {if_group: sysmon_event_12}
+    fieldmap: sysmon
+
+  - match: {product: windows, category: registry_event}
+    wazuh: {if_group: sysmon_event_12}
+    fieldmap: sysmon
+    note: registry_event spans Sysmon 12/13/14; 12 is the broadest anchor
+
+  - match: {product: windows, category: registry_set}
+    wazuh: {if_group: sysmon_event_13}
+    fieldmap: sysmon
+    note: Sysmon event 13, value set
+
+  - match: {product: windows, category: registry_rename}
+    wazuh: {if_group: sysmon_event_14}
+    fieldmap: sysmon
+
+  - match: {product: windows, category: create_stream_hash}
+    wazuh: {if_group: sysmon_event_15}
+    fieldmap: sysmon
+
+  - match: {product: windows, category: pipe_created}
+    wazuh: {if_group: sysmon_event_17}
+    fieldmap: sysmon
+    note: Sysmon 17 is pipe created, 18 is pipe connected
+
+  - match: {product: windows, category: wmi_event}
+    wazuh: {if_group: sysmon_event_19}
+    fieldmap: sysmon
+    note: Sysmon 19/20/21 are filter, consumer, binding
+
+  - match: {product: windows, category: dns_query}
+    wazuh: {if_group: sysmon_event_22}
+    fieldmap: sysmon
+    note: Sysmon event 22, stock parent 61650
+
+  - match: {product: windows, category: file_delete}
+    wazuh: {if_group: sysmon_event_23}
+    fieldmap: sysmon
+    note: Sysmon 23 archives the file, 26 does not
+
+  - match: {product: windows, category: clipboard_capture}
+    wazuh: {if_group: sysmon_event_24}
+    fieldmap: sysmon
+
+  - match: {product: windows, category: process_tampering}
+    wazuh: {if_group: sysmon_event_25}
+    fieldmap: sysmon
+
+  - match: {product: windows, category: sysmon_status}
+    wazuh: {if_group: sysmon_event_255}
+    fieldmap: sysmon
+
+  # -- Windows event channels --------------------------------------------
+  - match: {product: windows, service: security}
+    wazuh: {if_sid: "60001"}
+    wazuh5_parent: decoder/windows-event/0
+    fieldmap: windows
+    note: channel Security
+
+  - match: {product: windows, service: system}
+    wazuh: {if_sid: "60002"}
+    fieldmap: windows
+    note: channel System
+
+  - match: {product: windows, service: application}
+    wazuh: {if_sid: "60003"}
+    fieldmap: windows
+    note: channel Application
+
+  - match: {product: windows, category: ps_script}
+    wazuh: {if_sid: "60000", channel: Microsoft-Windows-PowerShell/Operational}
+    fieldmap: windows
+    note: >-
+      PowerShell script block logging, event 4104. The stock ruleset has no
+      dedicated parent for the PowerShell channel, so this anchors on the
+      Windows decoder and adds a channel condition.
+
+  - match: {product: windows, category: ps_module}
+    wazuh: {if_sid: "60000", channel: Microsoft-Windows-PowerShell/Operational}
+    fieldmap: windows
+    note: PowerShell module logging, event 4103
+
+  - match: {product: windows, category: ps_classic_start}
+    wazuh: {if_sid: "60000", channel: Windows PowerShell}
+    fieldmap: windows
+
+  # Any other Windows source: anchor on the decoder at least.
+  - match: {product: windows}
+    wazuh: {if_sid: "60000"}
+    wazuh5_parent: decoder/windows-event/0
+    fieldmap: windows
+    note: fallback, decoded_as windows_eventchannel
+
+  # -- Linux --------------------------------------------------------------
+  - match: {product: linux, service: auditd}
+    wazuh: {if_group: audit}
+    fieldmap: linux
+
+  - match: {product: linux, service: sshd}
+    wazuh: {if_sid: "5700"}
+    wazuh5_parent: decoder/sshd/0
+    fieldmap: sshd
+    note: stock sshd parent
+
+  - match: {product: linux, service: sudo}
+    wazuh: {if_sid: "5400"}
+    fieldmap: linux
+
+  - match: {product: linux, category: process_creation}
+    wazuh: {if_group: audit_command}
+    fieldmap: linux
+    note: needs auditd execve rules on the agent
+
+  - match: {product: linux}
+    wazuh: {if_group: syslog}
+    fieldmap: linux
+
+  # -- Network and web ----------------------------------------------------
+  - match: {category: firewall}
+    wazuh: {if_group: firewall}
+    fieldmap: network-firewall
+
+  - match: {product: paloalto}
+    wazuh: {if_group: paloalto}
+    wazuh5_parent: decoder/paloalto/0
+    fieldmap: network-firewall
+
+  - match: {category: proxy}
+    wazuh: {if_group: proxy}
+    fieldmap: default
+
+  - match: {category: webserver}
+    wazuh: {if_group: web}
+    fieldmap: default
+    note: stock web rules, 31100 and up
+
+  - match: {product: suricata}
+    wazuh: {if_group: suricata}
+    fieldmap: suricata
+
+  # -- Cloud and SaaS -----------------------------------------------------
+  - match: {product: aws}
+    wazuh: {if_group: amazon}
+    fieldmap: default
+  - match: {product: azure}
+    wazuh: {if_group: azure}
+    fieldmap: default
+  - match: {product: gcp}
+    wazuh: {if_group: gcp}
+    fieldmap: default
+  - match: {product: m365}
+    wazuh: {if_group: office365}
+    fieldmap: default
+  - match: {product: okta}
+    wazuh: {if_group: okta}
+    fieldmap: default
+
+  # -- macOS --------------------------------------------------------------
+  - match: {product: macos}
+    wazuh: {if_group: macos}
+    fieldmap: linux
+    note: >-
+      Wazuh has no first-class macOS process-creation source. These convert,
+      but confirm you are actually collecting the events before relying on them.
