@@ -61,6 +61,52 @@ sigmaforge convert local_rules.xml -t sigma --deps-out notes.md
 
 ---
 
+## What version 3 changed
+
+Version 3 was built by running real corpora through version 2 rather than by
+adding features: 2,986 rules from the upstream SigmaHQ repository, all 4,285
+rules of the Wazuh stock ruleset, 413 ElastAlert rules, and a local
+ruleset. Every change below is a defect that corpus found.
+
+**Rules are now anchored.** Sigma carries no parent, so v2 emitted rules with
+no `if_sid`/`if_group` -- evaluated against every event from every agent, which
+is unusable at scale. `config/logsources.yml` maps a Sigma logsource to the
+stock rule that already decodes that source (`category: process_creation` to
+`if_group sysmon_event1`, `service: security` to `if_sid 60001`), for 46 log
+sources. 97.7% of emitted rules are now anchored. The anchors were read out of
+the stock ruleset, including its inconsistency: events 1-9 are `sysmon_event1`,
+events 10 and up are `sysmon_event_10`.
+
+**Value-level OR no longer explodes.** One upstream rule converted to **414
+Wazuh rules** because DNF split a 69-entry keyword list into one rule per
+entry. Wazuh expresses that natively as `a|b|c`, which the stock ruleset does
+itself. `collapse.py` merges alternatives differing in only one field's
+values; that rule is now 2 rules and the corpus worst case fell from 414 to 24.
+
+**Field coverage went from 71.5% to 90.7%.** SigmaHQ keys on `category`; the
+field maps keyed on `service: sysmon`, so they almost never matched. Rebuilt
+around the 9,317 field references actually present in the corpus.
+
+**The parser can now read Wazuh's own ruleset.** 16 of the 163 stock files
+crashed on `frequency="$MS_FREQ"` -- Wazuh rule variables, unsupported -- and
+those included `win-security`, `win-sysmon` and `win-system`. A 17th file
+contains genuinely invalid XML (`\<\w+\>` unescaped in element text); Wazuh's
+loader tolerates it, strict parsers do not. Both handled: 163/163 files,
+4,285 rules, no errors.
+
+**The stock ruleset ships with the tool.** 4,285 rules indexed to what
+resolution needs, 119 KB gzipped, loaded lazily. Parent folding works with no
+setup, and the linter can answer "does rule 60001 alert on its own?" without
+being pointed at `/var/ossec/ruleset/rules` -- which is the whole of the
+silent-correlation check. On that local ruleset this took `PARENT-UNRESOLVED`
+from 48 rules to 10. Your own loaded rules always outrank it, because
+`overwrite="yes"` exists precisely so deployed behaviour differs from what
+shipped.
+
+Throughput is about 440 rules/second.
+
+---
+
 ## The Dependencies section
 
 The part of the output that decides whether a conversion is safe to deploy. Every conversion produces one, sorted into three headings — **must resolve**, **confirm before deploy**, **for your information** — with a stable code you can reference in a ticket.
@@ -79,6 +125,8 @@ Must resolve:
 ```
 
 Notes are direction-aware: converting *to* Wazuh warns that Sigma's case-insensitive default needs `(?i)`; converting *from* Wazuh warns that the result is now broader than the original. Every code is documented in [DEPENDENCIES.md](DEPENDENCIES.md), and a test asserts the two never drift apart.
+
+Colour is switched off automatically when the console cannot render ANSI, which is the default on classic Windows PowerShell. `--color always|never` overrides, and `NO_COLOR=1` is respected.
 
 ---
 
@@ -261,7 +309,10 @@ When a conversion hits a field with no mapping it says so and names the field �
 
 ```
 sigmaforge/
+  collapse.py      merges DNF alternatives that differ in one field's values
   condition.py     Sigma condition parser, quantifier expansion, DNF
+  logsources.py    Sigma logsource -> Wazuh anchor resolution
+  stock.py         the bundled Wazuh stock ruleset index
   models.py        the intermediate representation every format converts through
   dependencies.py  the Dependencies section: analyst notes per conversion
   inherit.py       folds Wazuh parent-rule conditions into flat formats
@@ -282,8 +333,10 @@ config/
   domains.yml      use-case taxonomy
   wazuh5_schema.yml  the Wazuh 5 asset shape
   wazuh5_fields.txt  field names the 5.x engine knows, from v5.0.0-beta5
+  logsources.yml     Sigma logsource -> Wazuh anchor, read from the stock ruleset
+  stock_rules.json.gz  4,285 stock rules, indexed for parent resolution
   fieldmaps/       one file per log source family
-tests/             46 tests, including deliberately broken sample rules
+tests/             77 tests, including deliberately broken sample rules
 ```
 
 Documentation: [SETUP.md](SETUP.md) to install and run your first conversion, [DEPENDENCIES.md](DEPENDENCIES.md) for every dependency code, [HANDOVER.md](HANDOVER.md) for taking the project over.

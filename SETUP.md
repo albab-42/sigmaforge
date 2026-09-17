@@ -199,8 +199,10 @@ A Wazuh rule that says `if_sid 60122` only ever runs on events rule 60122
 already matched. The XML does not show you 60122's conditions, so a naive
 conversion produces a Sigma rule that matches far more than the original did.
 
-SigmaForge folds parent conditions in automatically, but it can only fold
-parents it can see. Point it at the stock ruleset and they resolve:
+**The stock ruleset ships with SigmaForge**, so most parents resolve with no
+setup at all -- 4,285 rules, indexed. You only need the step below when a rule
+points at a parent that is not stock, or when your manager has stock rules you
+have modified and you want your versions to win:
 
 ```bash
 sigmaforge convert ~/rules/local_rules.xml -t sigma \
@@ -342,6 +344,21 @@ Run `source .venv/bin/activate` and try again.
 to step 2 of Route B. (If you genuinely need a system-wide install on a lab
 box, `pip install --break-system-packages -r requirements.txt` works, but do
 not do this on the manager.)
+
+**Output is full of `<-[33m` and `<-[0m` on Windows PowerShell** — the classic
+console that "Windows PowerShell" opens does not enable ANSI colour handling
+by default, so it prints the escape codes literally. SigmaForge now switches
+it on at startup, and falls back to plain text if the console refuses. If you
+still see them, force it off:
+
+```powershell
+sigmaforge --color never convert rules.xml -t sigma
+$env:NO_COLOR = 1            # or set it for the whole session
+```
+
+Windows Terminal (the newer app, also available from the Start menu) handles
+colour correctly and is worth using instead — the output is much easier to
+read with severity colouring.
 
 **Port 8787 already in use** — change it: `sigmaforge serve --port 8888`, or
 edit `SIGMAFORGE_PORT` in `.env` for Docker.

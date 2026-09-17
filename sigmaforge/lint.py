@@ -64,10 +64,15 @@ class LintReport:
 
 
 def lint(rules: List[Rule], graph: Optional[RuleGraph] = None, known_fields: Optional[Set[str]] = None,
-         local_range=DEFAULT_LOCAL_RANGE) -> LintReport:
+         local_range=DEFAULT_LOCAL_RANGE, stock=None) -> LintReport:
     report = LintReport(checked=len(rules))
     graph = graph or build_graph(rules)
     by_id: Dict[str, Rule] = {r.id: r for r in rules if r.id}
+    # The bundled stock index answers "does 60105 alert on its own?" without
+    # the analyst having to load /var/ossec/ruleset/rules first. That question
+    # is the whole of CR005, and it is the failure mode that takes a
+    # correlation chain offline while the manager reports nothing wrong.
+    _stock = stock
     group_members: Dict[str, List[Rule]] = defaultdict(list)
     for rule in rules:
         for group in rule.groups:
@@ -76,7 +81,7 @@ def lint(rules: List[Rule], graph: Optional[RuleGraph] = None, known_fields: Opt
     _check_ids(rules, report, local_range)
     _check_structure(rules, report)
     _check_references(rules, by_id, group_members, report)
-    _check_correlation(rules, by_id, group_members, report)
+    _check_correlation(rules, by_id, group_members, report, _stock)
     _check_regex(rules, report)
     _check_overlap(rules, report)
     _check_fields(rules, report, known_fields)
@@ -193,7 +198,7 @@ def _check_references(rules, by_id, group_members, report) -> None:
                            source=rule.source_name, line=rule.line)
 
 
-def _check_correlation(rules, by_id, group_members, report) -> None:
+def _check_correlation(rules, by_id, group_members, report, _stock=None) -> None:
     for rule in rules:
         corr = rule.correlation
         if not corr:
@@ -215,6 +220,19 @@ def _check_correlation(rules, by_id, group_members, report) -> None:
 
         for sid in _split(corr.if_matched_sid):
             target = by_id.get(sid)
+            if target is None and _stock is not None:
+                target = _stock.get(sid)
+                if target is not None and (target.level == 0 or not target.conditions):
+                    report.add(code="CR007", severity="error", rule_id=rule.id,
+                               message=f"if_matched_sid points at stock rule {sid}, which is a level "
+                                       f"{target.level} grouping rule and never alerts",
+                               detail=f"{_stock.describe(sid)[:70]}. Correlation counts alerts, not "
+                                      "matches, so this chain stays silent no matter how many events "
+                                      "arrive.",
+                               source=rule.source_name, line=rule.line,
+                               fix="Point at a stock rule that raises its own alert, or use "
+                                   "if_matched_group over the group it belongs to.")
+                    continue
             if target is None:
                 report.add(code="CR004", severity="warning", rule_id=rule.id,
                            message=f"if_matched_sid points at rule {sid}, not in the loaded set",

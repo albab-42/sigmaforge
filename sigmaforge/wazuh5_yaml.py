@@ -96,6 +96,11 @@ HELPERS = {
     "keyword": ("contains", None),
 }
 
+# Assets whose check cannot be expressed in helper-call syntax at all. Module
+# level so the dependency analyser can report them as a blocker rather than
+# leaving them buried in a 90-line warning stream.
+UNREPRESENTABLE: set = set()
+
 # RE2, the engine's regex flavour, has neither of these.
 RE2_UNSUPPORTED = re.compile(r"\(\?=|\(\?!|\(\?<=|\(\?<!|\\[1-9]")
 
@@ -127,17 +132,23 @@ def _helper_call(match: FieldMatch, value: str, warnings: List[str], where: str)
         subnet, _, mask = value.partition("/")
         return f"{name}({subnet}, {mask or '32'})"
     if match.operator == "re":
-        if value.startswith("(?i)"):
-            value = value[4:]
+        # Keep (?i). RE2 supports inline flags, and dropping the prefix for
+        # tidiness silently makes the pattern case-sensitive -- which on a
+        # negated exclusion means the exclusion stops matching and the rule
+        # starts alerting on everything it was tuned to suppress.
         if RE2_UNSUPPORTED.search(value):
             warnings.append(
                 f"{where}: regex '{value[:48]}' uses lookaround or a backreference. The engine's "
                 "regex_match is RE2, which supports neither; rewrite the pattern before loading"
             )
     if ")" in value or "," in value:
+        # The engine schema matches a helper call as `name([^)]*)`, so a value
+        # containing a bracket or comma cannot be expressed this way at all --
+        # the asset is rejected at load time, not merely imprecise.
+        UNREPRESENTABLE.add(where)
         warnings.append(
             f"{where}: value '{value[:48]}' contains a comma or bracket, which the helper call syntax "
-            "cannot carry unescaped; check this condition by hand"
+            "cannot carry; the engine will reject this asset until the condition is rewritten"
         )
     return f"{name}({value})"
 
@@ -179,6 +190,15 @@ def _ecs_field(match: FieldMatch, mapper, logsource, schema, warnings, where) ->
         if sigma_name != match.field:
             ecs_field, mapped = mapper.to_ecs(sigma_name, logsource)
     if not mapped:
+        # Wazuh 4 rules carry no logsource, so the scoped lookup above finds
+        # nothing and would leave the Sigma name in place -- neither the Wazuh
+        # name nor ECS. Search every map before giving up.
+        ecs_field, mapped = mapper.to_ecs_any(match.field)
+    if not mapped:
+        # Still nothing: keep the ORIGINAL decoder field name. An unmapped
+        # field the analyst recognises is fixable; a half-translated one is a
+        # silent wrong answer.
+        ecs_field = match.field
         warnings.append(
             f"{where}: field '{match.field}' has no ECS mapping and was emitted unchanged. Wazuh 5 "
             "normalises to ECS, so confirm the 5.x decoder produces this name or the check never matches"
@@ -190,23 +210,55 @@ def dump_wazuh5_yaml(rules: List[Rule], mapper=None, schema: Optional[Dict[str, 
                      ) -> Tuple[str, List[str]]:
     schema = schema or dict(DEFAULT_SCHEMA)
     warnings: List[str] = []
+    UNREPRESENTABLE.clear()
 
     buckets: Dict[str, List[Rule]] = {}
     order: List[str] = []
-    for rule in rules:
-        # Only DNF variants of the same source rule merge back together. Rules
-        # read from XML are already distinct assets even when they share a file.
-        key = rule.variant_of or rule.id or rule.source_name or rule.title
+    seen_ids: Dict[str, int] = {}
+    for index, rule in enumerate(rules):
+        # ONLY true DNF variants merge -- rules the converter itself split
+        # apart because Wazuh 4 has no OR, which `variant_of` marks.
+        #
+        # Anything else gets its own bucket, keyed by position. Keying on the
+        # rule id looks tidier but is wrong: a ruleset with the same id
+        # defined twice (a real defect, and one the linter reports as ID002)
+        # would have its two rules silently merged into a single asset with an
+        # OR between them -- conflating two unrelated detections and losing
+        # whichever metadata the second one carried.
+        if rule.variant_of:
+            key = f"variant:{rule.variant_of}"
+        else:
+            key = f"rule:{index}"
+            if rule.id:
+                seen_ids[str(rule.id)] = seen_ids.get(str(rule.id), 0) + 1
+                if seen_ids[str(rule.id)] > 1:
+                    warnings.append(
+                        f"rule id {rule.id} is defined more than once in the source. Wazuh 4 loads "
+                        "the last definition and drops the earlier one; each is emitted as its own "
+                        "asset here so nothing is lost, but fix the duplicate before migrating"
+                    )
         if key not in buckets:
             buckets[key] = []
             order.append(key)
         buckets[key].append(rule)
 
     documents: List[str] = []
+    used_names: Dict[str, int] = {}
     for key in order:
         group = buckets[key]
         head = group[0]
         slug = _slug(head.title or head.description or head.id or key)
+        # Asset names are the catalog's primary key. Two rules with the same
+        # description would silently overwrite each other on load, so a
+        # repeated slug gets the rule id appended.
+        if slug in used_names:
+            used_names[slug] += 1
+            slug = f"{slug}-{head.id}" if head.id else f"{slug}-{used_names[slug]}"
+            warnings.append(
+                f"two rules produced the same asset name; renamed to '{slug}' so the second does "
+                "not overwrite the first in the engine catalog"
+            )
+        used_names.setdefault(slug, 1)
         name = f"{schema['asset_prefix']}/{slug}/{schema['asset_version']}"
 
         variant_terms: List[List[Tuple[str, FieldMatch]]] = []
@@ -255,6 +307,11 @@ def dump_wazuh5_yaml(rules: List[Rule], mapper=None, schema: Optional[Dict[str, 
                 )
 
         decoder = head.logsource.get("decoder") or ""
+        if not decoder and mapper is not None:
+            # The logsource may have been inferred from the fields rather than
+            # read from a decoded_as, in which case the decoder name lives on
+            # the field map that matched.
+            decoder = _decoder_for(mapper, head.logsource)
         parent = schema["parents_by_decoder"].get(decoder, schema["default_parent"])
 
         doc: Dict[str, Any] = {
@@ -299,7 +356,20 @@ def dump_wazuh5_yaml(rules: List[Rule], mapper=None, schema: Optional[Dict[str, 
         )
         documents.append(banner + "\n" + _dump(doc))
 
-    return "\n---\n".join(documents), warnings
+    seen: set = set()
+    unique = [w for w in warnings if not (w in seen or seen.add(w))]
+    return "\n---\n".join(documents), unique
+
+
+def _decoder_for(mapper, logsource: Dict[str, str]) -> str:
+    """The Wazuh decoder a field map declares for its log source."""
+    if not logsource:
+        return ""
+    for fm in mapper.select(logsource):
+        decoder = (fm.wazuh or {}).get("decoder")
+        if decoder:
+            return str(decoder)
+    return ""
 
 
 def _asset_id(head: Rule, slug: str) -> str:

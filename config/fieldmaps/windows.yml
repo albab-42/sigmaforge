@@ -2,6 +2,8 @@ name: windows-eventchannel
 priority: 10
 match:
   - {product: windows}
+  - {category: application}
+  - {category: antivirus}
 wazuh:
   if_group: windows
   decoder: windows_eventchannel
@@ -9,9 +11,13 @@ wazuh:
   log_format: windows_eventchannel
 fields:
   EventID:            {wazuh: win.system.eventID,            ecs: event.code}
-  Channel:            {wazuh: win.system.channel,            ecs: winlog.channel}
-  Provider_Name:      {wazuh: win.system.providerName,       ecs: winlog.provider_name}
-  ProviderName:       {wazuh: win.system.providerName,       ecs: winlog.provider_name}
+  # No ECS equivalent in the v5.0.0-beta5 field schema. Left unmapped on
+  # purpose: an unmapped field keeps its recognisable Wazuh name and gets
+  # flagged, which is more useful than an invented ECS name that no decoder
+  # will ever populate.
+  Channel:            {wazuh: win.system.channel,            note: no ECS equivalent in beta5}
+  Provider_Name:      {wazuh: win.system.providerName,       ecs: event.provider}
+  ProviderName:       {wazuh: win.system.providerName,       ecs: event.provider}
   Computer:           {wazuh: win.system.computer,           ecs: host.name}
   SubjectUserName:    {wazuh: win.eventdata.subjectUserName, ecs: user.name}
   SubjectUserSid:     {wazuh: win.eventdata.subjectUserSid,  ecs: user.id}
@@ -19,7 +25,7 @@ fields:
   TargetUserName:     {wazuh: win.eventdata.targetUserName,  ecs: user.target.name}
   TargetUserSid:      {wazuh: win.eventdata.targetUserSid,   ecs: user.target.id}
   TargetDomainName:   {wazuh: win.eventdata.targetDomainName, ecs: user.target.domain}
-  LogonType:          {wazuh: win.eventdata.logonType,       ecs: winlog.logon.type}
+  LogonType:          {wazuh: win.eventdata.logonType,       note: no ECS equivalent in beta5}
   IpAddress:          {wazuh: win.eventdata.ipAddress,       ecs: source.ip}
   IpPort:             {wazuh: win.eventdata.ipPort,          ecs: source.port}
   WorkstationName:    {wazuh: win.eventdata.workstationName, ecs: source.domain}
@@ -30,3 +36,46 @@ fields:
   ProcessName:        {wazuh: win.eventdata.processName,     ecs: process.executable}
   AuthenticationPackageName: {wazuh: win.eventdata.authenticationPackageName}
   LogonProcessName:   {wazuh: win.eventdata.logonProcessName}
+  # PowerShell script block and module logging (events 4104 / 4103). 256
+  # references to ScriptBlockText in the upstream corpus made this the single
+  # most-missed field name before it was added.
+  ScriptBlockText:    {wazuh: win.eventdata.scriptBlockText, note: no ECS equivalent in beta5}
+  ContextInfo:        {wazuh: win.eventdata.contextInfo}
+  Payload:            {wazuh: win.eventdata.payload}
+  ScriptBlockId:      {wazuh: win.eventdata.scriptBlockId}
+  Path:               {wazuh: win.eventdata.path,            ecs: file.path}
+  Level:              {wazuh: win.system.level,              ecs: log.level}
+  EventLog:           {wazuh: win.system.channel}
+  Severity:           {wazuh: win.system.severityValue,      ecs: log.level}
+  # Windows Security channel names seen across the corpus.
+  ObjectName:         {wazuh: win.eventdata.objectName,      ecs: file.path}
+  ObjectType:         {wazuh: win.eventdata.objectType}
+  ObjectServer:       {wazuh: win.eventdata.objectServer}
+  AccessMask:         {wazuh: win.eventdata.accessMask}
+  AccessList:         {wazuh: win.eventdata.accessList}
+  ServiceName:        {wazuh: win.eventdata.serviceName,     ecs: service.name}
+  ServiceFileName:    {wazuh: win.eventdata.serviceFileName, ecs: process.executable}
+  ShareName:          {wazuh: win.eventdata.shareName}
+  RelativeTargetName: {wazuh: win.eventdata.relativeTargetName}
+  IpAddress:          {wazuh: win.eventdata.ipAddress,       ecs: source.ip}
+  IpPort:             {wazuh: win.eventdata.ipPort,          ecs: source.port}
+  WorkstationName:    {wazuh: win.eventdata.workstationName, ecs: source.domain}
+  ProcessName:        {wazuh: win.eventdata.processName,     ecs: process.executable}
+  NewProcessName:     {wazuh: win.eventdata.newProcessName,  ecs: process.executable}
+  ParentProcessName:  {wazuh: win.eventdata.parentProcessName, ecs: process.parent.executable}
+  SubjectDomainName:  {wazuh: win.eventdata.subjectDomainName, ecs: user.domain}
+  TargetDomainName:   {wazuh: win.eventdata.targetDomainName, ecs: user.target.domain}
+  TargetSid:          {wazuh: win.eventdata.targetSid,       ecs: user.target.id}
+  Status:             {wazuh: win.eventdata.status}
+  SubStatus:          {wazuh: win.eventdata.subStatus}
+  FailureReason:      {wazuh: win.eventdata.failureReason}
+  TicketOptions:      {wazuh: win.eventdata.ticketOptions}
+  TicketEncryptionType: {wazuh: win.eventdata.ticketEncryptionType}
+  ServiceSid:         {wazuh: win.eventdata.serviceSid}
+  CallerProcessName:  {wazuh: win.eventdata.callerProcessName, ecs: process.executable}
+  PrivilegeList:      {wazuh: win.eventdata.privilegeList}
+  AttributeLDAPDisplayName: {wazuh: win.eventdata.attributeLDAPDisplayName}
+  ImagePath:          {wazuh: win.eventdata.imagePath,       ecs: process.executable}
+  Data:               {wazuh: win.eventdata.data}
+  Origin:             {wazuh: win.eventdata.origin}
+  State:              {wazuh: win.eventdata.state}

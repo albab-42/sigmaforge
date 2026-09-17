@@ -2,6 +2,7 @@ name: linux
 priority: 20
 match:
   - {product: linux}
+  - {product: macos}
 wazuh:
   if_group: syslog
   log_format: syslog
@@ -15,3 +16,28 @@ fields:
   exe:         {wazuh: audit.exe,     ecs: process.executable}
   key:         {wazuh: audit.key}
   auid:        {wazuh: audit.auid}
+  # Sigma uses the same field names for linux and macos process_creation as
+  # it does for Sysmon, so they have to resolve here too or 178 rules in the
+  # upstream corpus lose their main condition.
+  ParentImage:      {wazuh: audit.ppid,          ecs: process.parent.executable}
+  ParentCommandLine: {wazuh: audit.parent_command, ecs: process.parent.command_line}
+  ProcessId:        {wazuh: audit.pid,           ecs: process.pid}
+  CurrentDirectory: {wazuh: audit.cwd,           ecs: process.working_directory}
+  LogonId:          {wazuh: audit.auid}
+  TargetFilename:   {wazuh: audit.file.name,     ecs: file.path}
+  DestinationIp:    {wazuh: dstip,               ecs: destination.ip}
+  DestinationPort:  {wazuh: dstport,             ecs: destination.port}
+  SourceIp:         {wazuh: srcip,               ecs: source.ip}
+  a2:               {wazuh: audit.execve.a2}
+  a3:               {wazuh: audit.execve.a3}
+  a4:               {wazuh: audit.execve.a4}
+  a5:               {wazuh: audit.execve.a5}
+  comm:             {wazuh: audit.command}
+  syscall:          {wazuh: audit.syscall}
+  type:             {wazuh: audit.type}
+  uid:              {wazuh: audit.uid}
+  euid:             {wazuh: audit.euid}
+  gid:              {wazuh: audit.gid}
+  success:          {wazuh: audit.success,       ecs: event.outcome}
+  cwd:              {wazuh: audit.cwd,           ecs: process.working_directory}
+  name:             {wazuh: audit.file.name,     ecs: file.path}

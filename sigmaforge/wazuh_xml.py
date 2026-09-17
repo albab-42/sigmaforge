@@ -175,6 +175,7 @@ def _indent(depth: int) -> str:
 def dump_wazuh_xml(
     rules: List[Rule],
     mapper=None,
+    logsource_index=None,
     group_name: str = "sigmaforge,",
     allocator: Optional[RuleIdAllocator] = None,
     header_comment: str = "",
@@ -199,19 +200,32 @@ def dump_wazuh_xml(
                 warnings.append(f"rule {rule_id}: frequency without timeframe; Wazuh will not correlate")
         lines.append(f"{_indent(1)}<rule {' '.join(attrs)}>")
 
+        # The logsource index is authoritative: it maps a Sigma category to
+        # the stock rule that already decoded that event. Fall back to the
+        # field map's coarser hint only when the index has nothing.
+        resolved = logsource_index.resolve(rule.logsource) if logsource_index else None
         anchor = mapper.wazuh_anchor(rule.logsource) if mapper else {}
-        parent_sid = rule.parent_sid or anchor.get("if_sid")
-        parent_group = rule.parent_group or anchor.get("if_group")
+        parent_sid = rule.parent_sid or (resolved.if_sid if resolved else "") or anchor.get("if_sid")
+        parent_group = (rule.parent_group or (resolved.if_group if resolved else "")
+                        or anchor.get("if_group"))
+        decoder = (resolved.decoded_as if resolved else "") or anchor.get("decoder")
         if parent_sid:
             lines.append(f"{_indent(2)}<if_sid>{escape(str(parent_sid))}</if_sid>")
         elif parent_group:
             lines.append(f"{_indent(2)}<if_group>{escape(str(parent_group))}</if_group>")
-        elif anchor.get("decoder"):
-            lines.append(f"{_indent(2)}<decoded_as>{escape(anchor['decoder'])}</decoded_as>")
+        elif decoder:
+            lines.append(f"{_indent(2)}<decoded_as>{escape(decoder)}</decoded_as>")
         else:
             warnings.append(
                 f"rule {rule_id}: no if_sid/if_group anchor for logsource {rule.logsource or '{}'}; "
                 "it will be evaluated against every event, which is expensive"
+            )
+        # Some sources need a channel test alongside the anchor -- PowerShell
+        # has no dedicated stock parent, so the channel is what narrows it.
+        if resolved and resolved.channel and not rule.parent_sid:
+            lines.append(
+                f'{_indent(2)}<field name="win.system.channel">'
+                f"^{escape(resolved.channel)}$</field>"
             )
 
         if rule.correlation:
@@ -292,21 +306,53 @@ def _derive_groups(rule: Rule) -> List[str]:
 # --------------------------------------------------------------------------
 
 
+# `\<` and `\>` inside a Wazuh pattern are regex escapes for a literal angle
+# bracket. They are not markup, but they are also not legal XML, and a strict
+# parser rejects the file. Wazuh's own loader is lenient enough not to care,
+# which is why its shipped ruleset contains them
+# (0910-ms-exchange-proxylogon_rules.xml does this).
+_STRAY_ANGLE = re.compile(r"\\([<>])")
+
+
+def _sanitize(text: str) -> Tuple[str, int]:
+    """Escape regex angle brackets so a real XML parser can read the file."""
+    fixed, count = _STRAY_ANGLE.subn(
+        lambda m: "&lt;" if m.group(1) == "<" else "&gt;", text)
+    return fixed, count
+
+
 def _wrap(text: str) -> str:
     """local_rules.xml has multiple top-level <group> elements; give it a root."""
     return f"<sigmaforge_root>\n{text}\n</sigmaforge_root>"
 
 
-def load_wazuh_xml(text: str, source_name: str = "") -> Tuple[List[Rule], List[str], List[str]]:
+def load_wazuh_xml(text: str, source_name: str = "", mapper=None) -> Tuple[List[Rule], List[str], List[str]]:
     warnings: List[str] = []
     errors: List[str] = []
     rules: List[Rule] = []
 
     line_index = _build_line_index(text)
+    text, escaped = _sanitize(text)
+    if escaped:
+        warnings.append(
+            f"{source_name or 'input'}: {escaped} escaped angle bracket(s) in patterns are not legal "
+            "XML and were escaped before parsing. Wazuh's own loader tolerates them, so the source "
+            "file is fine as it stands, but any strict XML tooling will reject it"
+        )
     try:
         root = ET.fromstring(_wrap(text))
     except ET.ParseError as exc:
         return [], [], [f"XML parse error in {source_name or 'input'}: {exc}"]
+
+    # Wazuh rule files can declare variables and use them anywhere a value
+    # goes -- `<var name="MS_FREQ">8</var>` then `frequency="$MS_FREQ"`, or a
+    # shared pattern like BAD_WORDS reused across a dozen rules. 16 of the 163
+    # files in the stock ruleset use them, including the Windows security and
+    # Sysmon files, so a reader that ignores them cannot read the ruleset it
+    # most needs to.
+    variables = _collect_variables(root)
+    if variables:
+        _expand_variables(root, variables)
 
     for group_el in root.iter("group"):
         group_names = [g.strip() for g in (group_el.get("name") or "").split(",") if g.strip()]
@@ -315,9 +361,56 @@ def load_wazuh_xml(text: str, source_name: str = "") -> Tuple[List[Rule], List[s
             rule.line = line_index.get(rule.id)
             warnings.extend(rule_warnings)
             rules.append(rule)
+    if mapper is not None:
+        # Wazuh 4 rules have no logsource; they are anchored by decoder and
+        # parent instead. Infer one from the fields the rule matches on so
+        # downstream ECS mapping and Sigma logsource have something to work
+        # with. Only fields owned by a single field map vote, so this stays
+        # quiet rather than guessing.
+        for rule in rules:
+            if rule.logsource:
+                continue
+            inferred = mapper.infer_logsource([m.field for m in rule.conditions])
+            if inferred:
+                rule.logsource = dict(inferred)
+                rule.raw["logsource_inferred"] = True
     if not rules:
         warnings.append(f"{source_name or 'input'}: no <rule> elements found")
     return rules, warnings, errors
+
+
+def _collect_variables(root) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for var_el in root.iter("var"):
+        name = (var_el.get("name") or "").strip()
+        if name:
+            out[name] = (var_el.text or "").strip()
+    return out
+
+
+_VAR_REF = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _substitute(value: str, variables: Dict[str, str]) -> str:
+    if not value or "$" not in value:
+        return value
+    return _VAR_REF.sub(lambda m: variables.get(m.group(1), m.group(0)), value)
+
+
+def _expand_variables(root, variables: Dict[str, str]) -> None:
+    """Replace $NAME everywhere before anything tries to read a value.
+
+    Wazuh substitutes at load time, so a rule that says frequency="$MS_FREQ"
+    really does have a frequency of 8. Leaving the reference in place means
+    int() on a dollar sign, which is how this surfaced.
+    """
+    for element in root.iter():
+        if element.tag == "var":
+            continue
+        for key, value in list(element.attrib.items()):
+            element.attrib[key] = _substitute(value, variables)
+        if element.text:
+            element.text = _substitute(element.text, variables)
 
 
 def _split_alternatives(value: str) -> List[str]:
@@ -377,6 +470,7 @@ def _rule_from_element(rule_el: ET.Element, group_names: List[str], source_name:
     )
     correlation = Correlation()
     has_correlation = False
+    os_regex_fields: List[str] = []
 
     if rule_el.get("frequency"):
         correlation.frequency = int(rule_el.get("frequency"))
@@ -429,6 +523,11 @@ def _rule_from_element(rule_el: ET.Element, group_names: List[str], source_name:
                 rule.references.append(value)
         elif tag == "field":
             name = child.get("name") or "unknown"
+            # <field> defaults to OS_Regex; type="pcre2" makes it real PCRE2.
+            # The distinction decides whether the pattern converts faithfully,
+            # so record it rather than assuming one flavour for all of them.
+            if (child.get("type") or "").lower() != "pcre2":
+                os_regex_fields.append(name)
             rule.conditions.append(
                 FieldMatch(field=name, operator="re", values=[value], negate=negate, source_field=name)
             )
@@ -459,4 +558,6 @@ def _rule_from_element(rule_el: ET.Element, group_names: List[str], source_name:
     if has_correlation:
         rule.correlation = correlation
     rule.raw = {"xml": ET.tostring(rule_el, encoding="unicode")}
+    if os_regex_fields:
+        rule.raw["os_regex_fields"] = sorted(set(os_regex_fields))
     return rule, warnings

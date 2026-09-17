@@ -202,6 +202,7 @@ def analyse(
     warnings: Optional[Sequence[str]] = None,
     wazuh5_fields: Optional[set] = None,
     fold=None,
+    anchored: Optional[Dict[str, str]] = None,
 ) -> DependencyReport:
     """Build the Dependencies section for one conversion."""
     settings = settings or {}
@@ -220,7 +221,7 @@ def analyse(
         _from_elastalert(collector, rules, warnings)
 
     if target_format == "wazuh-xml":
-        _to_wazuh_xml(collector, rules, source_format, settings)
+        _to_wazuh_xml(collector, rules, source_format, settings, anchored or {})
     elif target_format == "sigma":
         _to_sigma(collector, rules, source_format, mapper)
     elif target_format == "wazuh5-yaml":
@@ -433,8 +434,11 @@ def _from_wazuh_xml(c: _Collector, rules, target_format, fold) -> None:
             sorted(children.keys()),
         )
 
+    # <field> defaults to OS_Regex but can declare type="pcre2", in which case
+    # the pattern is real PCRE2 and converts faithfully. Only flag the ones
+    # that are actually OS_Regex, or the note cries wolf on a tuned ruleset.
     regexy = [_label(r) for r in rules
-              if any(m.operator == "re" for m in r.conditions) or "<regex" in _raw_xml(r)]
+              if (r.raw or {}).get("os_regex_fields") or "<regex" in _raw_xml(r)]
     if regexy:
         c.add(
             "MATCH-REGEX-OSREGEX", "confirm", "attention",
@@ -577,7 +581,7 @@ def _from_elastalert(c: _Collector, rules, warnings) -> None:
 # -- writing side ----------------------------------------------------------
 
 
-def _to_wazuh_xml(c: _Collector, rules, source_format, settings) -> None:
+def _to_wazuh_xml(c: _Collector, rules, source_format, settings, anchored: Dict[str, str]) -> None:
     low, high = settings.get("local_id_range", [100000, 999999])
     if source_format != "wazuh-xml":
         c.add(
@@ -586,6 +590,18 @@ def _to_wazuh_xml(c: _Collector, rules, source_format, settings) -> None:
             "the allocator only knows about the rules in this conversion, not what is already deployed; "
             "run 'sigmaforge lint' over the target rules directory together with this file before "
             "loading it, or you will overwrite an existing rule id",
+        )
+
+    if anchored:
+        kinds = sorted(set(anchored.values()))
+        c.add(
+            "ANCHOR-INFERRED", "applied", "attention",
+            "Sigma rules carry no parent, so each rule was anchored to the stock Wazuh rule that "
+            "already decodes that log source, from the logsource table",
+            "the anchor decides which events the rule ever sees, so check it against your own "
+            "ruleset -- especially if you have renamed or overwritten stock groups. Anchors used: "
+            + ", ".join(kinds[:8]),
+            sorted(anchored.keys()),
         )
 
     unanchored = [_label(r) for r in rules if not r.parent_sid and not r.parent_group
@@ -778,6 +794,19 @@ def _to_wazuh5(c: _Collector, rules, source_format, mapper, w5_fields: set) -> N
             "Wazuh 5's regex_match helper uses RE2, which has no backreferences and no lookaround",
             "any pattern using (?=, (?!, (?<= or \\1 will be rejected by the engine at load time; "
             "rewrite those patterns before migrating rather than discovering it during cutover",
+        )
+
+    from .wazuh5_yaml import UNREPRESENTABLE
+    if UNREPRESENTABLE:
+        c.add(
+            "W5-CHECK-INVALID", "manual", "blocker",
+            "some conditions contain a bracket or a comma, which the engine's helper-call syntax "
+            "cannot carry, so those assets will be rejected at load time rather than loaded imperfectly",
+            "the engine matches a helper call as name(...) with no closing bracket inside the "
+            "arguments, so a regex like C:\\\\(WINDOWS|Windows)\\\\ cannot be written this way. "
+            "Rewrite the pattern without groups -- a character class or two separate conditions -- or "
+            "hold these rules back from the migration and port them by hand",
+            sorted({n.split("/")[1] if "/" in n else n for n in UNREPRESENTABLE}),
         )
 
     if w5_fields:
