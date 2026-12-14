@@ -24,7 +24,7 @@ fields:
   threat_name:   {wazuh: paloalto.ThreatID,    ecs: threat.indicator.name}
   url:           {wazuh: paloalto.URL,         ecs: url.original}
   user:          {wazuh: paloalto.SourceUser,  ecs: source.user.name}
-  # Seen in a production ruleset; the decoder emits these names directly.
+  # The Palo Alto decoder emits these names directly.
   source_address:      {wazuh: source_address,      ecs: source.ip}
   destination_address: {wazuh: destination_address, ecs: destination.ip}
   source_port:         {wazuh: source_port,         ecs: source.port}

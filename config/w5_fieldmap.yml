@@ -1,0 +1,533 @@
+# Source field -> Wazuh Common Schema (WCS) field, for Wazuh 5 Sigma rules.
+#
+# Wazuh 5 validates every field in a rule's detection block against WCS and
+# REJECTS rules that name an unknown field. So this file decides, more than
+# anything else in the tool, whether a converted rule is accepted -- and,
+# once accepted, whether it ever matches.
+#
+# WCS is ECS 9.1 plus Wazuh extensions: 2,362 fields, taken from
+# wazuh/wazuh-indexer-plugins wcs/stateless/events/main/docs/fields.csv and
+# shipped as config/wcs_fields.json. Every target below is checked against
+# that list when the file is loaded; a target that is not in WCS is dropped
+# and reported, so this file cannot silently ship an invalid mapping.
+#
+# The Sysmon and Windows mappings follow the standard ECS normalisation of
+# Windows events. They are correct for ECS; whether the Wazuh 5 Windows
+# integration's decoders emit exactly these names is the one thing that
+# cannot be verified until a 5.x manager exists to run logtest against.
+
+version: 1
+
+# Applies to every log source unless a section below overrides it.
+common:
+  EventID: event.code
+  Provider_Name: event.provider
+  ProviderName: event.provider
+  Computer: host.name
+  ComputerName: host.name
+  Hostname: host.name
+  Level: log.level
+  Image: process.executable
+  ProcessId: process.pid
+  ProcessGuid: process.entity_id
+  RuleName: rule.name
+  User: user.name
+  Hashes: __hashes__          # special: rewritten per algorithm, see hashes below
+  Imphash: process.pe.imphash
+  md5: process.hash.md5
+  sha1: process.hash.sha1
+  sha256: process.hash.sha256
+  SourceIp: source.ip
+  SourcePort: source.port
+  SourceHostname: source.domain
+  DestinationIp: destination.ip
+  DestinationPort: destination.port
+  DestinationHostname: destination.domain
+  src_ip: source.ip
+  dst_ip: destination.ip
+  src_port: source.port
+  dst_port: destination.port
+
+# Keyed by Sigma category, or `service:<name>`, or `product:<name>`.
+by_logsource:
+  process_access:
+    TargetImage: file.path          # F-068: engine replay of Sysmon 10
+    GrantedAccess: event.reason     # the bare mask, e.g. 0x1fffff
+    SourceImage: process.executable
+    SourceProcessId: process.pid
+    SourceProcessGUID: process.entity_id
+  create_remote_thread:
+    TargetImage: file.path          # F-068: engine replay of Sysmon 8
+    SourceImage: process.executable
+    SourceProcessId: process.pid
+    SourceProcessGuid: process.entity_id
+  process_creation:
+    CommandLine: process.command_line
+    CurrentDirectory: process.working_directory
+    ParentImage: process.parent.executable
+    ParentCommandLine: process.parent.command_line
+    ParentProcessId: process.parent.pid
+    ParentProcessGuid: process.parent.entity_id
+    ParentUser: process.parent.user.name
+    OriginalFileName: process.pe.original_file_name
+    Description: process.pe.description
+    Product: process.pe.product
+    Company: process.pe.company
+    FileVersion: process.pe.file_version
+    # linux and macos process_creation use the same Sigma names
+    ProcessName: process.name
+    a0: process.args
+    a1: process.args
+    a2: process.args
+    a3: process.args
+  process_terminated:
+    Image: process.executable
+  network_connection:
+    Protocol: network.transport
+    Initiated: network.direction  # value rewritten, see value_maps
+  # Sysmon 6/7: decoder/windows-sysmon/0 writes ImageLoaded to file.path and the
+  # PE/signature data to file.* (5.0.0 has no dll.* anywhere in its decoders).
+  image_load:
+    ImageLoaded: file.path
+    Signed: file.code_signature.valid
+    Signature: file.code_signature.subject_name
+    SignatureStatus: file.code_signature.status
+    OriginalFileName: file.pe.original_file_name
+    Description: file.pe.description
+    Product: file.pe.product
+    Company: file.pe.company
+    FileVersion: file.pe.file_version
+  driver_load:
+    ImageLoaded: file.path
+    Signed: file.code_signature.valid
+    Signature: file.code_signature.subject_name
+    SignatureStatus: file.code_signature.status
+  file_event:
+    TargetFilename: file.path
+  file_change:
+    TargetFilename: file.path
+  file_delete:
+    TargetFilename: file.path
+  file_rename:
+    TargetFilename: file.path
+    SourceFilename: file.path
+  file_access:
+    FileName: file.path
+  create_stream_hash:
+    TargetFilename: file.path
+  registry_add:
+    TargetObject: registry.path
+    EventType: event.action
+  registry_delete:
+    TargetObject: registry.path
+    EventType: event.action
+  registry_set:
+    TargetObject: registry.path
+    Details: registry.data.strings
+    EventType: event.action
+  registry_rename:
+    TargetObject: registry.path
+    EventType: event.action
+  registry_event:
+    TargetObject: registry.path
+    Details: registry.data.strings
+    EventType: event.action
+  pipe_created:
+    PipeName: file.name
+  dns_query:
+    QueryName: dns.question.name
+    QueryResults: dns.answers.data
+    QueryStatus: dns.response_code
+  dns:
+    query: dns.question.name
+    answer: dns.answers.data
+    record_type: dns.question.type
+  "service:security":
+    SubjectUserName: user.name
+    SubjectDomainName: user.domain
+    SubjectUserSid: user.id
+    TargetUserName: user.target.name
+    TargetDomainName: user.target.domain
+    TargetUserSid: user.target.id
+    IpAddress: source.ip
+    IpPort: source.port
+    WorkstationName: source.domain
+    ProcessName: process.executable
+    NewProcessName: process.executable
+    ParentProcessName: process.parent.executable
+    CommandLine: process.command_line
+    ServiceName: service.name
+    ObjectName: file.path
+  "service:system":
+    ServiceName: service.name
+    ImagePath: process.executable
+  webserver:
+    cs-method: http.request.method
+    c-uri: url.original
+    c-uri-query: url.query
+    c-useragent: user_agent.original
+    sc-status: http.response.status_code
+    cs-host: url.domain
+    cs-referer: http.request.referrer
+  proxy:
+    c-uri: url.original
+    c-uri-query: url.query
+    c-useragent: user_agent.original
+    cs-method: http.request.method
+    sc-status: http.response.status_code
+    cs-host: url.domain
+    r-dns: destination.domain
+  firewall:
+    src_ip: source.ip
+    dst_ip: destination.ip
+    src_port: source.port
+    dst_port: destination.port
+    action: event.action
+
+# Fields with no home in WCS. A rule that needs one is not converted -- the
+# Content Manager would reject it -- and the reason is reported.
+unsupported:
+  TargetImage: Sysmon's target process (events 8 and 10); WCS has no process.target fields
+  GrantedAccess: process-access rights mask; no WCS field
+  CallTrace: process-access call stack; no WCS field
+  IntegrityLevel: process integrity level; no WCS field
+  LogonId: Windows logon id; no WCS field
+  LogonType: Windows logon type; no WCS field
+  TerminalSessionId: no WCS field
+  AuthenticationPackageName: no WCS field
+  TicketOptions: Kerberos ticket options; no WCS field
+  TicketEncryptionType: Kerberos encryption type; no WCS field
+  AccessMask: object access mask; no WCS field
+  StartModule: remote thread start module; no WCS field
+  StartFunction: remote thread start function; no WCS field
+  Consumer: WMI consumer; no WCS field
+  Destination: WMI consumer destination; no WCS field
+
+# Plausible mappings that cannot be verified offline. Used, but every rule
+# that relies on one is flagged so it is tested first.
+inferred:
+  ScriptBlockText:
+    wcs: message
+    why: PowerShell event 4104 renders the script block into the event message
+  Payload:
+    wcs: message
+    why: PowerShell event 4103 renders the module payload into the event message
+  ContextInfo:
+    wcs: message
+    why: PowerShell context info is part of the rendered 4103/4104 message
+
+# Sigma values that change along with the field.
+value_maps:
+  Initiated:
+    "true": egress
+    "false": ingress
+
+# Sysmon's Hashes field is one string, "SHA1=..,MD5=..,SHA256=..,IMPHASH=..".
+# ECS splits it by algorithm, so `Hashes|contains: 'IMPHASH=ABC'` becomes a
+# comparison on the right hash field. Values are lower-cased because ECS
+# stores hashes in lower case.
+hashes:
+  process:
+    MD5: process.hash.md5
+    SHA1: process.hash.sha1
+    SHA256: process.hash.sha256
+    IMPHASH: process.pe.imphash
+  dll:            # Sysmon 6/7 hashes land in file.hash.* on 5.0.0
+    MD5: file.hash.md5
+    SHA1: file.hash.sha1
+    SHA256: file.hash.sha256
+    IMPHASH: file.pe.imphash
+  file:
+    MD5: file.hash.md5
+    SHA1: file.hash.sha1
+    SHA256: file.hash.sha256
+    IMPHASH: file.pe.imphash
+
+# Wazuh 4 decoder field names. Also used for ElastAlert, whose queries run on
+# the 4.x alerts index and prefix decoder output with `data.`.
+wazuh4:
+  # Real VM events hold the bare path or module name, without 4.x's `(agent) ip->` (F-074)
+  location: wazuh.protocol.location
+  agent.name: wazuh.agent.name
+  # decoder/wazuh-vd/0; 370 real events on the VM (F-075)
+  vulnerability.cve: vulnerability.id
+  vulnerability.severity: vulnerability.severity
+  vulnerability.package.name: package.name
+  vulnerability.package.version: package.version
+  osquery.name: rule.name          # decoder/osquery-default/0: rule.name = $_osquery.result.name
+  win.system.eventID: event.code
+  win.system.providerName: event.provider   # NOT used: 5.0.0 does not carry System/Provider (F-002); compiler blocks value tests
+  win.system.computer: host.name
+  win.system.severityValue: log.level
+  win.eventdata.image: process.executable
+  win.eventdata.commandLine: process.command_line
+  win.eventdata.currentDirectory: process.working_directory
+  win.eventdata.parentImage: process.parent.executable
+  win.eventdata.parentCommandLine: process.parent.command_line
+  win.eventdata.originalFileName: process.pe.original_file_name
+  win.eventdata.description: process.pe.description
+  win.eventdata.company: process.pe.company
+  win.eventdata.product: process.pe.product
+  win.eventdata.user: user.name
+  win.eventdata.processId: process.pid
+  win.eventdata.parentProcessId: process.parent.pid
+  win.eventdata.targetFilename: file.path
+  win.eventdata.targetObject: registry.path
+  win.eventdata.details: registry.data.strings
+  win.eventdata.eventType: event.action
+  win.eventdata.imageLoaded: file.path
+  win.eventdata.queryName: dns.question.name
+  win.eventdata.queryResults: dns.answers.data    # see not_emitted
+  win.eventdata.destinationIp: destination.ip
+  win.eventdata.destinationPort: destination.port
+  win.eventdata.destinationHostname: destination.domain
+  win.eventdata.sourceIp: source.ip
+  win.eventdata.sourcePort: source.port
+  win.eventdata.protocol: network.transport
+  win.eventdata.pipeName: file.name
+  win.eventdata.subjectUserName: user.name
+  win.eventdata.subjectDomainName: user.domain
+  win.eventdata.subjectUserSid: user.id
+  win.eventdata.targetUserName: user.target.name
+  win.eventdata.targetDomainName: user.target.domain
+  win.eventdata.targetUserSid: user.target.id
+  win.eventdata.ipAddress: source.ip
+  win.eventdata.ipPort: source.port
+  win.eventdata.workstationName: source.domain
+  win.eventdata.processName: process.executable
+  win.eventdata.newProcessName: process.executable
+  win.eventdata.parentProcessName: process.parent.executable
+  win.eventdata.serviceName: service.name
+  win.eventdata.objectName: file.path
+  win.eventdata.hashes: __hashes__
+  win.eventdata.signed: file.code_signature.valid
+  win.eventdata.signature: file.code_signature.subject_name
+  win.eventdata.signatureStatus: file.code_signature.status
+  # Verified by engine replay, 100% value agreement (verification/evidence/agent6):
+  win.eventdata.ruleName: rule.name
+  win.eventdata.processGuid: process.entity_id
+  win.eventdata.parentProcessGuid: process.parent.entity_id
+  win.eventdata.parentUser: process.parent.user.name
+  win.eventdata.fileVersion: process.pe.file_version
+  win.eventdata.errorCode: error.code
+  win.eventdata.subStatus: error.code
+  win.eventdata.destinationPortName: network.protocol
+  win.eventdata.sourceImage: process.executable
+  win.eventdata.hiveName: registry.hive
+  win.eventdata.objectValueName: registry.value
+  win.eventdata.newTargetUserName: user.changes.name
+  win.eventdata.targetServerName: server.domain
+  win.eventdata.reason: event.reason
+  # docker listener (decoder/docker/0): the raw action is kept in event.code; event.action is recoded.
+  docker.Action: event.code
+  docker.Type: orchestrator.resource.type
+  # SCA (decoder/wazuh-sca-legacy/0): Passed / Failed / Not applicable. score and
+  # previous_result have no WCS field.
+  sca.check.result: check.result
+  # FIM (decoder/wazuh-fim/0 source; Layer-1 to confirm):
+  file: file.path
+  syscheck.path: file.path
+  syscheck.md5_after: file.hash.md5
+  syscheck.sha1_after: file.hash.sha1
+  syscheck.sha256_after: file.hash.sha256
+  syscheck.size_after: file.size
+  syscheck.uname_after: file.owner
+  syscheck.gname_after: file.group
+  syscheck.value_name: registry.value
+  # auditd (integration `auditd`), replay-verified:
+  audit.type: event.code
+  audit.id: event.sequence
+  audit.pid: process.pid
+  audit.ppid: process.parent.pid
+  audit.exe: process.executable
+  audit.command: process.name
+  audit.key: rule.name
+  audit.exit: process.exit_code
+  audit.euid: user.effective.id
+  audit.cwd: process.working_directory
+  audit.execve.a0: process.args
+  audit.execve.a1: process.args
+  audit.execve.a2: process.args
+  audit.execve.a3: process.args
+  win.eventdata.scriptBlockText: ~inferred:ScriptBlockText
+  win.eventdata.logonType: ~unsupported:LogonType
+  win.eventdata.grantedAccess: ~unsupported:GrantedAccess
+  win.eventdata.targetImage: ~unsupported:TargetImage
+  win.eventdata.callTrace: ~unsupported:CallTrace
+  win.eventdata.authenticationPackageName: ~unsupported:AuthenticationPackageName
+  srcip: source.ip
+  dstip: destination.ip
+  srcport: source.port
+  dstport: destination.port
+  srcuser: user.name     # system-auth writes the acting user to user.name (replay 81.5%)
+  dstuser: user.name
+  user: user.name
+  url: url.original
+  hostname: host.name
+  program_name: process.name
+  full_log: message
+  _keyword: message
+  # Palo Alto
+  source_address: source.ip
+  destination_address: destination.ip
+  source_port: source.port
+  destination_port: destination.port
+  action: event.action
+  severity: event.severity
+  content_type: http.response.mime_type
+  inbound_interface: observer.ingress.interface.name
+  outbound_interface: observer.egress.interface.name
+  event_id: event.code
+
+# Wazuh 4 channel tests become event.dataset tests. Measured on 5.0.0 GA by engine
+# replay: decoder/windows-event/0 sets event.dataset = downcase(channel) and the
+# per-channel decoders override it. event.provider is NOT set from the System
+# provider on 5.0.0 (only from EventData Provider_Name), so it cannot carry the
+# channel. Only values observed on the engine are listed.
+channel_to_dataset:
+  Security: security
+  System: system
+  Application: application
+  Microsoft-Windows-Sysmon/Operational: sysmon
+  Microsoft-Windows-PowerShell/Operational: powershell-operational
+  Microsoft-Windows-Windows Defender/Operational: defender
+
+# Superseded (pre-5.0.0 assumption, kept for reference, not used):
+channel_to_provider:
+  Microsoft-Windows-Sysmon/Operational: Microsoft-Windows-Sysmon
+  Security: Microsoft-Windows-Security-Auditing
+  Microsoft-Windows-PowerShell/Operational: Microsoft-Windows-PowerShell
+  Windows PowerShell: PowerShell
+  Microsoft-Windows-Windows Defender/Operational: Microsoft-Windows-Windows Defender
+  Microsoft-Windows-TaskScheduler/Operational: Microsoft-Windows-TaskScheduler
+
+# WCS fields that exist in the schema but that no 5.0.0 decoder writes for the
+# sources that use them. A rule on one would load and never fire, so it blocks.
+not_emitted:
+  dns.answers.data: Sysmon 22 QueryResults is not mapped by decoder/windows-sysmon/0
+
+# Wazuh 4 decoders that are themselves the rule's condition. In 4.x,
+# <decoded_as>syscheck_deleted</decoded_as> selects deletions; in 5.0.0 all FIM
+# events share one integration (wazuh-fim), so the decoder becomes field tests.
+# Values from decoder/wazuh-fim/0 and decoder/wazuh-fim-legacy/0 (5.0.0 content):
+# added -> created, modified -> modified, deleted -> deleted; collector file ->
+# event.category file. Registry key/value variants are pending a real-event check.
+decoder_anchors:
+  # Syslog programs: the engine sets process.name to the program on every line
+  # (74 of 74 replayed sshd/su/sudo lines; F-052, F-067).
+  sshd: {process.name: sshd}
+  su: {process.name: su}
+  sudo: {process.name: sudo}
+  apache-errorlog: {event.dataset: apache-error}     # 33 of 33 replayed lines
+  syscheck_new_entry: {event.action: created, event.category: file}
+  syscheck_deleted: {event.action: deleted, event.category: file}
+  syscheck_integrity_changed: {event.action: modified, event.category: file}
+  # Registry: both decoders set event.category registry for keys and values;
+  # only value events carry registry.value. '*' = field present (the idiom
+  # 5.0.0's own wazuh-fim rules use). "!field" = must be absent, emitted as
+  # `field|exists: false` (never `not field: '*'`, which the backend makes
+  # false on absent fields) and held back until verified.exists_false is true.
+  syscheck_registry_value_added: {event.action: created, event.category: registry, registry.value: "*"}
+  syscheck_registry_value_deleted: {event.action: deleted, event.category: registry, registry.value: "*"}
+  syscheck_registry_value_modified: {event.action: modified, event.category: registry, registry.value: "*"}
+  syscheck_registry_key_added: {event.action: created, event.category: registry, "!registry.value": "*"}
+  syscheck_registry_key_deleted: {event.action: deleted, event.category: registry, "!registry.value": "*"}
+  syscheck_registry_key_modified: {event.action: modified, event.category: registry, "!registry.value": "*"}
+
+# Behaviour claims that gate conversions. Flip only after a Layer-1 observation
+# on the VM (evidence path in the comment).
+verified:
+  exists_false: true       # L1 2026-12-12: P1 fired on the key event, not the value event
+                           # (verification/evidence/agent3/probe_det.jsonl)
+  # event.datasets where the 5.0.0 windows decoder writes event.outcome from the audit
+  # keywords. Security: L3 positives of 60122/60104 fired on outcome failure (precision
+  # 341/391). Application: L3 MSSQL 18456 audit failure (keywords 0x9000...) came out
+  # as outcome "unknown" (precision 397, event L1443), so it is NOT listed.
+  outcome_datasets: [security]
+  # Sources whose 5.0.0 events carry no `message` (engine replay, ~5,000 events, F-067):
+  # 0 of 236 apache-access, 300 auditd, 365 wazuh-fim, 213 wazuh-sca, 300 wazuh-it-hygiene,
+  # 573 application, 456 system, 300 defender. Security, sysmon, powershell, system-auth,
+  # apache-error and rootcheck do carry it. event.original is index:false.
+  no_message: [osquery, auditd, wazuh-fim, wazuh-sca, wazuh-it-hygiene, apache-http/apache-access,
+               windows/application, windows/system, windows/defender]
+
+# Wazuh 4 field names whose meaning depends on the decoder that produced them.
+# Checked before the flat wazuh4 table. Replay-verified (apache-http decoded
+# web-accesslog: id == http.response.status_code and protocol ==
+# http.request.method on 100% of the events it decoded).
+wazuh4_by_decoder:
+  web-accesslog:
+    id: http.response.status_code
+    protocol: http.request.method
+    url: url.original
+  apache-errorlog:
+    url: url.original
+    # Not 4.x fields: names w5._apache_header gives the `[module:level]` header, which
+    # decoder/apache-error/0 takes out of `message` (F-073, 17 synthetic lines replayed).
+    apache.level: log.level
+    apache.module: log.logger
+  "category:web-log":          # 4.x <category>web-log</category> = the access-log decoders
+    id: http.response.status_code
+    protocol: http.request.method
+    url: url.original
+
+# Windows eventdata fields whose 5.0.0 home depends on the event ID. Checked before the
+# flat wazuh4 table, against the event IDs the rule can match. Each line was read off
+# the 5.0.0 engine's output for synthetic marker events (F-068, 62 events); group events
+# 4727-4735, 4737, 4744-4764 and account events 4720-4726, 4738, 4740, 4767 were each replayed.
+# `label`: the engine packs the value into a text as `label<value>`.
+wazuh4_by_event:
+  win.eventdata.targetSid:
+    - {events: [4727-4735, 4737, 4744-4764], field: group.id}
+    - {events: [4720, 4722-4726, 4738, 4740, 4767], field: user.target.id}
+  win.eventdata.memberSid:
+    - {events: [4727-4735, 4737, 4744-4764], field: user.target.id}
+  win.eventdata.targetUserName:
+    - {events: [4727-4735, 4737, 4744-4764], field: group.name}
+    - {events: ["*"], field: user.target.name}
+  win.eventdata.targetDomainName:
+    - {events: [4727-4735, 4737, 4744-4764], field: group.domain}
+    - {events: [4720, 4722-4726, 4738, 4740, 4767], field: user.target.domain}
+    - {events: [4624, 4625, 4634, 4647, 4648, 4768, 4769, 4771, 4776], field: user.domain}
+  win.eventdata.targetImage:
+    - {events: [8, 10], field: file.path}
+  win.eventdata.grantedAccess:
+    - {events: [10], field: event.reason}
+  win.eventdata.scriptBlockId:
+    - {events: [4104], field: event.reason, label: "ScriptBlockId="}
+
+# A Wazuh 4 test that becomes tests on other Wazuh 4 fields before mapping.
+# docker.status: Docker's old name for the action, set on container and image events only.
+# 5.0.0 reads only `Action` and strips its trailing space, which stock 87908
+# (`^exec_start: bash $`) relies on (decoder/docker/0; F-070).
+wazuh4_rewrites:
+  docker.status: {field: docker.Action, and: {docker.Type: [container, image]}, rtrim: true}
+
+# 4.x values 5.0.0 replaces with its own (decoder/wazuh-sca-legacy/0; F-070).
+value_translations:
+  vulnerability.status:            # "Clear" (4.x: the agent has no findings left) is not sent any more
+    field: event.action
+    decoder: decoder/wazuh-vd/0
+    table: {Active: vulnerability-detected, Solved: vulnerability-resolved}
+  sca.type:
+    field: event.action
+    decoder: decoder/wazuh-sca-legacy/0
+    table: {check: policy-check-evaluated, summary: scan-completed}
+
+# Field names stock rules test that no Windows event carries, so a level-0 rule requiring one
+# never silences anything in 4.x either. subjectAccountName: the 47xx events name it
+# SubjectUserName (Microsoft's event schema; 0 hits in the archive sample). Rule 60161.
+never_sent: [win.eventdata.subjectAccountName]
+
+# Wazuh 4 `<field name="integration">X</field>` says "events from integration X":
+# a routing anchor, not a field test. Values: 5.0.0 integration titles from the
+# VM's content (evidence/agent1/integrations.json). Absent = no 5.0.0 integration
+# (ROUTE-NO-INTEGRATION).
+integration_from_wazuh4:
+  vulnerability: wazuh-vd          # the field family of the 4.x vulnerability detector (F-075)
+  aws: aws
+  gcp: gcp
+  github: github
+  docker: docker
+  office365: o365
+  ms-graph: azure            # decoder/ms-graph/0 belongs to the 5.0.0 `azure` integration

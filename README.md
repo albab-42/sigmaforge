@@ -1,109 +1,113 @@
 # SigmaForge
 
-Rule conversion, dependency mapping and breakage analysis for Wazuh.
+Moves Wazuh 4 rules to Wazuh 5, and converts between Wazuh, Sigma and ElastAlert2.
 
-Four jobs, one tool:
+1. **Migrate** a whole ruleset to Wazuh 5: what carries over, what does not and why, and the rules ready to load.
+2. **Convert** single rules between Wazuh 4 XML, Sigma and ElastAlert2, and from any of them to Wazuh 5.
+3. **Explore** a ruleset as a tree: which rule depends on which, and what breaks if you change one.
+4. **Check** Wazuh 4 rules for mistakes that silently switch a detection off.
+5. **Test** a log line against the rules, with Wazuh's own engine when one is reachable.
 
-1. **Convert** rules between Sigma YAML, Wazuh 4 XML, Wazuh 5 engine YAML and ElastAlert2 — in any direction. The main path is our own local rules to Sigma and back.
-2. **Read the Dependencies section** for every conversion: what the tool changed, what you must confirm, and what it could not convert at all. See [DEPENDENCIES.md](DEPENDENCIES.md).
-3. **Explore** a loaded ruleset as a dependency tree grouped by use-case domain, so an L2/L3 analyst can see what feeds what.
-4. **Check** rules for the defects that silently take detections offline, and test them against a raw log with Wazuh's own logtest engine.
+It runs in a browser, a terminal or a CI job. Nothing is sent anywhere: no CDN, no web fonts, no telemetry.
 
-Everything works from a browser, a terminal, or a CI job. No external network access is required at runtime — no CDN, no webfonts, no telemetry.
-
-**New here?** [SETUP.md](SETUP.md) is a step-by-step install and first-conversion walkthrough written for an analyst who has not seen this project before. The rest of this file assumes you are already running.
+New here? [SETUP.md](SETUP.md) goes from install to a first migration. [DEPENDENCIES.md](DEPENDENCIES.md) explains
+every note the tool prints. [WAZUH5.md](WAZUH5.md) records what was verified about Wazuh 5 itself.
 
 ---
 
-## Running it
-
-### Docker (recommended for staging)
+## Start it
 
 ```bash
-cp .env.example .env        # fill in the Wazuh API URL and credentials
-docker compose up -d --build
+make setup && source .venv/bin/activate
+sigmaforge serve                 # http://127.0.0.1:8787
 ```
 
-Open <http://127.0.0.1:8787>.
+Or with Docker: `cp .env.example .env && docker compose up -d --build`.
 
-The compose file bind-mounts `./config` so field maps can be edited without rebuilding, and mounts the manager's rule directories read-only so the Explore tab can load them by path. Drop those two volume lines if you are running off-manager.
+## Migrate a ruleset
 
-### Directly on the manager
+Collect both rule folders from the manager, so parents and exceptions resolve against your version of the stock rules:
 
 ```bash
-make setup
-source .venv/bin/activate
-sigmaforge serve --port 8787
+sudo tar czf wazuh-rules.tar.gz -C / var/ossec/ruleset/rules var/ossec/etc/rules
 ```
 
-Running on the manager itself is the only way to reach `/var/ossec/queue/sockets/logtest`, which gives the fastest and most accurate log tests. The rail at the bottom-left shows which engine is live: **manager**, **api**, or **offline**.
-
-### Command line
+Drop the archive on the Migrate page, or:
 
 ```bash
-sigmaforge convert rules/sigma/ssh_brute.yml -t wazuh-xml -o out/local_rules.xml
-sigmaforge convert /var/ossec/etc/rules/local_rules.xml -t wazuh5-yaml -o out/wazuh5/
-sigmaforge lint /var/ossec/etc/rules --fail-on error
-sigmaforge graph /var/ossec/etc/rules --domain "Authentication"
-sigmaforge graph /var/ossec/etc/rules --rule 130500      # blast radius
-sigmaforge logtest 'Sep 8 09:14:22 gw sshd[1]: Failed password for root from 203.0.113.5 port 22 ssh2'
+sigmaforge migrate wazuh-rules.tar.gz -o out/
+sigmaforge migrate wazuh-rules.tar.gz -o out/ --alerts alerts.json     # also weigh by real alerts
+```
 
-sigmaforge deps local_rules.xml -t sigma                 # just the notes
+`out/` holds `rules/*.yml`, `content-manager-payloads.json` for the Wazuh 5 API, `coverage.csv` with one line per rule,
+and `REPORT.md`. Every rule gets one result:
+
+| Result | Meaning |
+|---|---|
+| Converts | Written to `rules/`. |
+| Not mapped yet | Wazuh 5 could express it, SigmaForge does not know how yet. Usually a field name you can add. |
+| Not possible | Wazuh 5.0.0 has nothing for it: counting rules, CDB lists, sources without a decoder. |
+| Broken in Wazuh 4 | The rule cannot work today either. |
+| Never alerts | Level 0 or `noalert`. Carried into the rules under it, not counted. |
+
+Two percentages are shown: converted out of all rules that can alert, and converted out of those Wazuh 5 can express.
+Weighing by alerts often says more than either, since a few rules usually raise most alerts. In the browser the alerts
+file is counted locally and not uploaded.
+
+A rule that cannot be converted faithfully is not written. It is listed with the reason instead.
+
+### Before you rely on the result
+
+- **Wazuh 5.0.0 refuses a detector with more than 50 rules**, and that integration then raises nothing. The report names
+  the integrations over the limit and the setting to raise.
+- **Most integrations ship switched off.** The report lists the ones your rules need.
+- **Parents alert too.** Where a parent and its child both match, Wazuh 4 shows one alert and Wazuh 5 shows both.
+  `--child-alerts deepest` keeps the Wazuh 4 behaviour.
+- **Send one known event through your own Wazuh 5 and look for the finding.** The compiler was developed
+  against a 5.0.0 lab server using its rule test endpoint. Whether your deployment turns a match from a custom rule
+  into a finding is not proven here: on the lab server, rules in the custom space got no detector by themselves.
+
+## Command line
+
+```bash
+sigmaforge convert rule.yml -t wazuh-xml -o local_rules.xml
+sigmaforge convert local_rules.xml -t wazuh5 -o rules5.yml
 sigmaforge convert local_rules.xml -t sigma --deps-out notes.md
+sigmaforge deps local_rules.xml -t wazuh5                 # only the notes
+sigmaforge lint /var/ossec/etc/rules --fail-on error
+sigmaforge graph /var/ossec/etc/rules --rule 130500       # what depends on it
+sigmaforge logtest 'Sep 8 09:14:22 gw sshd[1]: Failed password for root from 203.0.113.5 port 22 ssh2'
 ```
 
-`lint` exits non-zero when it finds an error, and `convert --fail-on-blocker` exits non-zero when a conversion raises a blocking dependency. Both are usable as pre-merge checks on `local_rules.xml`:
-
-```yaml
-- run: sigmaforge lint rules/ --fail-on error
-- run: sigmaforge convert rules/local_rules.xml -t sigma -o /dev/null --fail-on-blocker
-```
+`lint --fail-on error`, `convert --fail-on-blocker` and `migrate` (when a file could not be read) exit non-zero, so they
+work as checks before a merge.
 
 ---
 
-## What version 3 changed
+## What version 4 changed
 
-Version 3 was built by running real corpora through version 2 rather than by
-adding features: 2,986 rules from the upstream SigmaHQ repository, all 4,285
-rules of the Wazuh stock ruleset, 413 ElastAlert rules, and a local
-ruleset. Every change below is a defect that corpus found.
+**A new target: the rules Wazuh 5.0.0 loads.** Wazuh 5 rules are Sigma rules with Wazuh field names, stored through the
+Content Manager. Version 3 wrote the engine asset published with 5.0.0-beta5, which 5.0.0 does not load. That format is
+still readable (`wazuh5-yaml`) and is marked as old wherever it appears.
 
-**Rules are now anchored.** Sigma carries no parent, so v2 emitted rules with
-no `if_sid`/`if_group` -- evaluated against every event from every agent, which
-is unusable at scale. `config/logsources.yml` maps a Sigma logsource to the
-stock rule that already decodes that source (`category: process_creation` to
-`if_group sysmon_event1`, `service: security` to `if_sid 60001`), for 46 log
-sources. 97.7% of emitted rules are now anchored. The anchors were read out of
-the stock ruleset, including its inconsistency: events 1-9 are `sysmon_event1`,
-events 10 and up are `sysmon_event_10`.
+**Checked against a running 5.0.0**, not only against its documentation. Generated rules were uploaded and real and
+synthetic events run through them, which is how most of the differences in [WAZUH5.md](WAZUH5.md) were found.
 
-**Value-level OR no longer explodes.** One upstream rule converted to **414
-Wazuh rules** because DNF split a 69-entry keyword list into one rule per
-entry. Wazuh expresses that natively as `a|b|c`, which the stock ruleset does
-itself. `collapse.py` merges alternatives differing in only one field's
-values; that rule is now 2 rules and the corpus worst case fell from 414 to 24.
+**Migrate**, for a whole ruleset at once, in the browser and as a command.
 
-**Field coverage went from 71.5% to 90.7%.** SigmaHQ keys on `category`; the
-field maps keyed on `service: sysmon`, so they almost never matched. Rebuilt
-around the 9,317 field references actually present in the corpus.
+**A new interface**, with light and dark themes, usable on a phone and by keyboard. One loaded ruleset is shared by all
+pages.
 
-**The parser can now read Wazuh's own ruleset.** 16 of the 163 stock files
-crashed on `frequency="$MS_FREQ"` -- Wazuh rule variables, unsupported -- and
-those included `win-security`, `win-sysmon` and `win-system`. A 17th file
-contains genuinely invalid XML (`\<\w+\>` unescaped in element text); Wazuh's
-loader tolerates it, strict parsers do not. Both handled: 163/163 files,
-4,285 rules, no errors.
+**Corrections to earlier versions:**
 
-**The stock ruleset ships with the tool.** 4,285 rules indexed to what
-resolution needs, 119 KB gzipped, loaded lazily. Parent folding works with no
-setup, and the linter can answer "does rule 60001 alert on its own?" without
-being pointed at `/var/ossec/ruleset/rules` -- which is the whole of the
-silent-correlation check. On that local ruleset this took `PARENT-UNRESOLVED`
-from 48 rules to 10. Your own loaded rules always outrank it, because
-`overwrite="yes"` exists precisely so deployed behaviour differs from what
-shipped.
+- The reader gave up on a file when a pattern ended in an escaped backslash (`E:\\`). The stock Sysmon process rules were
+  among the files lost. The bundled stock index grew from 4,404 to 4,486 rules.
+- Wazuh 4 is case-sensitive only in `type="pcre2"` patterns. Version 3 said it always is.
+- The checker no longer reports Wazuh's own rules, `overwrite="yes"` as a duplicate, or rules of one group as a loop.
+- Exporting a loaded Sigma ruleset no longer changes it, and a failed load no longer clears it.
 
-Throughput is about 440 rules/second.
+On Wazuh's stock ruleset, 1,265 of the 3,808 rules that can alert convert (33.2%), or 59.6% of those Wazuh 5.0.0 can
+express.
 
 ---
 
@@ -138,10 +142,10 @@ A Wazuh rule is only evaluated after its parent matched, so a rule that says `if
 
 SigmaForge walks the `if_sid`/`if_group` chain and folds the inherited conditions in before writing any flat format.
 
-**Convert resolves parents against whatever Explore has loaded.** The dependency graph is already an index of every rule by id and group, so Convert looks references up in it rather than asking you to paste the stock ruleset into the conversion input. Load your rules once; every conversion afterwards resolves against them.
+**Convert resolves parents against the loaded ruleset.** The dependency graph is already an index of every rule by id and group, so Convert looks references up in it rather than asking you to paste the stock ruleset into the conversion input. Load your rules once; every conversion afterwards resolves against them.
 
 ```bash
-# in the UI: load rules under Explore, then convert as normal
+# in the browser: load rules once, then convert as normal
 # from the CLI, --context does the same thing:
 sigmaforge convert local_rules.xml -t sigma --context /var/ossec/ruleset/rules
 ```
@@ -204,37 +208,27 @@ Other decisions worth knowing:
 | `attack.t1110.001` | `<mitre><id>T1110.001</id>` | tactic tags become groups, not MITRE ids |
 | `level: high` | `level="12"` | |
 
-Sigma string matching is case-insensitive by default, so `(?i)` is emitted. Wazuh's is not — that asymmetry is behind a large share of rules that read correctly and never fire.
+Sigma string matching is case-insensitive by default, so `(?i)` is emitted. A Wazuh pcre2 pattern is case-sensitive without it, which is a common reason a rule reads correctly and never fires.
 
-### Wazuh 4 XML → Wazuh 5 YAML
+### Anything → Wazuh 5
 
-This is the migration path. The Wazuh 5 engine's `check` does support `OR`, so rules that Wazuh 4 needed several copies of collapse back into one asset — the one place migration makes a ruleset smaller.
+A Wazuh 5 rule stands alone, so each one is written out in full:
 
-The output follows the asset contract published in **wazuh/wazuh `v5.0.0-beta5`**, read from the repository rather than assumed. Verified against `src/engine/ruleset/schemas/wazuh-decoders.json` and the engine helper descriptions:
+- **Parents** are folded in. Where a rule has several, they are joined with OR.
+- **Exceptions** (a level 0 child that silences its parent) become `not` filters.
+- **Fields** are renamed to the Wazuh Common Schema. A name is used only when the 5.0.0 decoders write it.
+- **Case** is encoded into the pattern, because Wazuh 5 compares exactly and has no case-insensitive option.
+- **The integration** that will see the event is set as `logsource.product`. A wrong one means the rule never runs, so
+  confirm the titles in your deployment.
 
-| | |
-|---|---|
-| Required keys | `id`, `enabled`, `metadata`, `name` |
-| `name` | exactly three parts — `rule/<name>/<version>` |
-| `metadata` | rejects unknown keys; only title, description, author, compatibility, date, documentation, modified, references, supports |
-| `check` | a checklist of single-key `{field: condition}` objects, **or** an expression string with `$field` refs and `AND`/`OR`/`NOT` |
-| conditions | helper calls — `string_equal`, `contains`, `starts_with`, `ends_with`, `regex_match`, `ip_cidr_match(subnet, mask)`, `number_greater` … |
-| `normalize[].map` | a **list** of single-key objects, not a mapping |
-| field names | validated against the 2,409 names in `config/wazuh5_fields.txt`, extracted from the same beta. Note that `wazuh.rule.*` does **not** exist — rule metadata lives under `rule.*`, and `rule.sigma_id`, `rule.tags` and `rule.uuid` are first-class |
+Counting rules do not convert: a Wazuh 5 rule sees one event at a time. Writing only the base match would alert on every
+event instead of at the threshold, so they are listed, not written.
 
-**Read this before trusting the output.** Beta5 ships JSON schemas for decoders, filters and outputs but **not for rules**, so the rule asset shape above is the decoder contract applied to rules. It is a well-founded extrapolation, not a specification. That is why it lives in `config/wazuh5_schema.yml` rather than in Python: when you pin a 5.x build in staging, export one shipped asset, diff it against SigmaForge's output, and edit the YAML. Every Wazuh 5 conversion says so via `SCHEMA-W5-BETA`.
-
-Three structural gaps the converter flags rather than papers over:
-
-- **`if_sid` has no Wazuh 5 equivalent.** The engine's `parents` list chains *decoders*, not rules. A 4.x rule whose conditions all came from its parent converts to an asset with nothing to match on; those get an explicit `~wazuh.rule.parent` marker and a warning naming the parent, so they cannot be loaded by accident.
-- **Correlation moves out of the rule.** `frequency`, `timeframe`, `if_matched_sid` and `same_field` are preserved in `metadata.documentation` — metadata rejects custom keys, so provenance is prose — because the 5.x engine models this as a separate stateful asset. They will not fire from the converted file alone.
-- **`regex_match` is RE2, not PCRE2.** No backreferences, no lookaround. Any 4.x pattern using `(?=`, `(?!`, `(?<=` or `\1` is rejected by the engine at load time, so the converter flags them before you migrate rather than during cutover.
-
-Run `sigmaforge lint` on the 4.x ruleset **before** migrating. Migrating a broken chain gives you a broken chain in a new format.
+Run `sigmaforge lint` first. A rule that is broken today is broken after the move as well.
 
 ### Wazuh 4 XML → Sigma
 
-The main path for us: turning our local rules into portable Sigma. Two things make this more than a syntax swap — [parent folding](#parent-folding) above, and the fact that Wazuh is case-sensitive while Sigma is not, so the converted rule is **broader** than the original unless you say otherwise.
+Two things make this more than a syntax swap: [parent folding](#parent-folding) above, and letter case. A pcre2 pattern without `(?i)` is case-sensitive and Sigma is not, so that rule becomes **broader** than the original unless you say otherwise.
 
 Converted rules get a deterministic UUIDv5 derived from the Wazuh rule id, so re-converting the same rule produces the same id and a rule repository sees an update rather than a duplicate.
 
@@ -256,7 +250,7 @@ Findings are `error` (this rule cannot work), `warning` (this rule probably does
 | CR006 | `if_matched_sid` pointing at an intermediate rule whose children do the alerting |
 | CR007 | `same_field` on a field the rule never matches on |
 | CR008 | A rule counting a group it belongs to, so its own alerts feed its threshold |
-| RX002 | A mixed-case pattern with no `(?i)` |
+| RX002 | A mixed-case pcre2 pattern with no `(?i)` |
 | RX004 | A nested quantifier that risks catastrophic backtracking |
 | OV001 | Two rules with the same parent and identical conditions — one is unreachable |
 | CY001 | A circular `if_sid` dependency |
@@ -301,7 +295,7 @@ When a conversion hits a field with no mapping it says so and names the field �
 
 ## Domains
 
-`config/domains.yml` decides how the Explore tab groups rules. First matching pattern wins, so order matters. Editing it takes effect on the next load; no restart.
+`config/domains.yml` decides how the Explore page groups rules. First matching pattern wins, so order matters. Editing it takes effect on the next load; no restart.
 
 ---
 
@@ -319,7 +313,9 @@ sigmaforge/
   fieldmap.py      Sigma <-> Wazuh <-> ECS field translation
   sigma_io.py      Sigma read and write
   wazuh_xml.py     Wazuh 4 XML read and write
-  wazuh5_yaml.py   Wazuh 5 engine assets
+  w5.py            the Wazuh 5 compiler
+  migrate.py       a whole ruleset: results, reasons, report
+  wazuh5_yaml.py   the old 5.0.0-beta5 engine asset
   elastalert.py    ElastAlert2 rules
   graph.py         dependency graph, domain classification, blast radius
   lint.py          the checks
@@ -331,17 +327,22 @@ sigmaforge/
 config/
   settings.yml     ports, id ranges, output group, API credentials
   domains.yml      use-case taxonomy
-  wazuh5_schema.yml  the Wazuh 5 asset shape
-  wazuh5_fields.txt  field names the 5.x engine knows, from v5.0.0-beta5
+  w5_fieldmap.yml  Wazuh 4 and Sigma fields in Wazuh 5 names
+  w5_fieldmap_derived.yml  the same, read from the 5.0.0 decoders
+  w5_rule_overrides.yml  decisions for single rules; put yours in w5_rule_overrides.local.yml
+  w5_target_profile.yml  how the tested version behaves, written by tools/w5probe.py
+  wcs_fields.json  every field Wazuh 5 accepts
+  wazuh5_schema.yml, wazuh5_fields.txt  for the old beta asset
   logsources.yml     Sigma logsource -> Wazuh anchor, read from the stock ruleset
-  stock_rules.json.gz  4,285 stock rules, indexed for parent resolution
+  stock_rules.json.gz  4,486 stock rules, indexed for parent resolution
   fieldmaps/       one file per log source family
-tests/             77 tests, including deliberately broken sample rules
+tests/             the test suite, with deliberately broken sample rules
+tools/             measuring a Wazuh 5 server, rebuilding the stock index
 ```
 
 Documentation: [SETUP.md](SETUP.md) to install and run your first conversion, [DEPENDENCIES.md](DEPENDENCIES.md) for every dependency code, [HANDOVER.md](HANDOVER.md) for taking the project over.
 
-Every adapter reads and writes `models.Rule`, so adding a fifth format means writing one module and registering it in `service.py` — not six new pairwise converters.
+Every adapter reads and writes `models.Rule`, so adding a format means writing one module and registering it in `service.py` — not six new pairwise converters.
 
 ## Tests
 
@@ -351,7 +352,7 @@ make test
 
 `tests/samples/wazuh_local_rules.xml` contains deliberate defects (a silent correlation chain, a missing timeframe, an orphan, a duplicate, a case mismatch) and the tests assert the linter finds each one. Keep it broken.
 
-Two tests exist to stop documentation drifting from behaviour: one asserts every emitted Wazuh 5 asset satisfies the beta5 contract (required keys, three-part name, allowed metadata keys, list-shaped `normalize[].map`, field names present in the shipped schema), and one asserts every dependency code in `dependencies.py` is documented in `DEPENDENCIES.md` and vice versa. The second one caught a missing entry the first time it ran.
+Other tests keep the documents honest: every note code in the source must be explained in `DEPENDENCIES.md`.
 
 ## Limits
 
@@ -359,7 +360,7 @@ Two tests exist to stop documentation drifting from behaviour: one asserts every
 - Sigma aggregations beyond `count() by X > N` are reported, not converted. `| near` has no Wazuh equivalent.
 - Base64 and UTF-16 Sigma modifiers are not applied; values are emitted verbatim and flagged.
 - The ElastAlert2 reader handles AND-ed `field:value` terms. A query with `OR` is read partially and says so.
-- Reading Wazuh 5 YAML back into Sigma is best-effort. Checklist-form assets convert cleanly; expression-string checks are read as one opaque condition and flagged.
-- The Wazuh 5 **rule** asset shape is extrapolated from the decoder contract, because beta5 does not publish a rule schema. Diff against a shipped asset before relying on it.
-- Parent folding resolves a single unambiguous parent. An `if_sid` listing several ids, or an `if_group` matching several loaded rules, is reported rather than guessed at.
-- The workspace is in-process and not persisted. Restarting clears it.
+- The field map covers the common sources first. A field it does not know is reported, never guessed.
+- For Sigma and ElastAlert output, parent folding needs one clear parent. Several possible parents are reported, not guessed. The Wazuh 5 target joins them with OR.
+- The loaded ruleset is kept in memory. Restarting clears it, and everyone using one server shares it.
+- There is no login. Keep it on your own machine or an internal network.

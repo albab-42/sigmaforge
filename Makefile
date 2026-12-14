@@ -15,7 +15,8 @@ help:
 setup:
 	$(PY) -m venv .venv
 	.venv/bin/pip install --upgrade pip
-	.venv/bin/pip install -r requirements.txt
+	.venv/bin/pip install -r requirements.txt pytest httpx
+	.venv/bin/pip install -e .
 	@echo "Done. Activate with: source .venv/bin/activate"
 
 run:
@@ -28,11 +29,11 @@ lint-rules:
 	$(PY) -m sigmaforge.cli lint $(RULES) --fail-on error
 
 docker:
-	docker build -t sigmaforge:1.0.0 .
+	docker build -t sigmaforge:4.0.0rc1 .
 
 docker-run:
 	docker compose up -d --build
 	@echo "SigmaForge is on http://127.0.0.1:$(PORT)"
 
 clean:
-	rm -rf .venv __pycache__ */__pycache__ .pytest_cache
+	rm -rf .venv __pycache__ */__pycache__ .pytest_cache *.egg-info

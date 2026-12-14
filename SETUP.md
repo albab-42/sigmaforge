@@ -68,11 +68,10 @@ The first build takes a minute or two. Later starts are instant.
 > If your Docker is older, the command is `docker-compose` with a hyphen.
 
 **4. Open it.** Go to <http://localhost:8787> in a browser. You should see
-four items down the left side: Convert, Explore, Check, Log test.
+five items down the left side: Migrate, Convert, Explore, Check, Log test.
 
-**5. Confirm it is actually working.** In the Convert view, click **Load a
-sample**, then **Convert**. You should get Wazuh XML on the right and a
-Dependencies section underneath. If you see that, you are done.
+**5. Confirm it is actually working.** On the Convert page, click **Use a
+sample**. You should get a Wazuh 5 rule on the right and notes underneath. If you see that, you are done.
 
 **Stopping and starting:**
 
@@ -162,10 +161,42 @@ sigmaforge serve
 
 ---
 
-## Your first real conversion
+## Your first migration to Wazuh 5
 
-The main thing this tool is for is turning our Wazuh local rules into Sigma,
-and back again. Here is that path end to end.
+**1. Collect the rules from the manager.** Both folders, so that parents and
+exceptions resolve against your own version of the stock rules.
+
+```bash
+sudo tar czf wazuh-rules.tar.gz -C / var/ossec/ruleset/rules var/ossec/etc/rules
+```
+
+**2. Drop the archive on the Migrate page.** A few seconds later you see how
+much carries over, and why the rest does not. Click a bar or a reason to list
+its rules, and a rule to see both versions.
+
+**3. Add alerts.json** under "By alert volume". It is read in your browser and
+not uploaded. This tells you whether the rules that fire every day carry over,
+which matters more than the plain count.
+
+**4. Read "Before you load them".** It lists the integrations to enable, the
+limits to raise and the rules to review. Do these first: a rule that loads into
+a disabled integration never fires, and nothing warns you.
+
+**5. Download the rules**, load a few into a Wazuh 5 test space, send a known
+event and look for the finding. Then load the rest.
+
+The same from a terminal:
+
+```bash
+sigmaforge migrate wazuh-rules.tar.gz -o out/ --alerts alerts.json
+```
+
+`out/REPORT.md` is written to be passed on.
+
+---
+
+## Converting to Sigma
+
 
 **1. Get a copy of the rules.** Never work against the live files.
 
@@ -200,7 +231,7 @@ already matched. The XML does not show you 60122's conditions, so a naive
 conversion produces a Sigma rule that matches far more than the original did.
 
 **The stock ruleset ships with SigmaForge**, so most parents resolve with no
-setup at all -- 4,285 rules, indexed. You only need the step below when a rule
+setup at all -- 4,486 rules, indexed. You only need the step below when a rule
 points at a parent that is not stock, or when your manager has stock rules you
 have modified and you want your versions to win:
 
@@ -214,11 +245,9 @@ sigmaforge convert ~/rules/local_rules.xml -t sigma \
 not appear in the output. Far fewer unresolved parents, and the rules that
 come out actually mean what the Wazuh rules meant.
 
-**In the web interface this is automatic.** Load your rules under **Explore**
-(both your local rules and `/var/ossec/ruleset/rules`), and every conversion
-after that resolves against them. The Convert toolbar tells you what it has:
-*"resolving parents against 2,847 loaded rules"*, or a warning that nothing is
-loaded. Load once at the start of a session and forget about it.
+**In the web interface this is automatic.** Load your rules once, and every
+conversion after that resolves against them. The line under the Convert title
+says what is loaded.
 
 **4. Going the other way**, Sigma to Wazuh:
 
@@ -248,8 +277,8 @@ You will not need to touch these to get started, but this is what is where.
 | `config/settings.yml` | Rule id range, output group name, logtest socket path, whether parents are folded |
 | `config/fieldmaps/*.yml` | Field name translation between Sigma, Wazuh decoders and ECS. **This is the file you will edit most.** One file per log source |
 | `config/domains.yml` | The use-case domains rules are grouped into in the Explore view |
-| `config/wazuh5_schema.yml` | The shape of Wazuh 5 assets. Adjust when we pin a 5.x build |
-| `config/wazuh5_fields.txt` | Field names the Wazuh 5 engine knows about, taken from the beta. Used to warn about fields that will never populate |
+| `config/w5_fieldmap.yml` | Field names in Wazuh 5. Add a line here when Migrate says a field is not mapped |
+| `config/w5_rule_overrides.local.yml` | Your own decisions about single rules. Create it when you need it |
 | `.env` | Port and host for the server |
 
 When a conversion says a field is unmapped, `config/fieldmaps/` is where you
@@ -263,7 +292,8 @@ Python involved.
 By default the server only listens to your own machine. To put it on a
 staging box the team can reach:
 
-**Docker:** it already binds to all interfaces. Colleagues use
+**Docker:** the compose file publishes the port on this machine only. Change
+the line under `ports:` in `docker-compose.yml` to `"8787:8787"`, and colleagues use
 `http://<the box's IP>:8787`.
 
 **Python:**
@@ -297,7 +327,8 @@ sudo systemctl enable --now sigmaforge
 sudo systemctl status sigmaforge
 ```
 
-There is no authentication in front of it. It reads rule files and talks to
+There is no authentication in front of it, and everyone shares one loaded
+ruleset. It reads rule files and talks to
 the manager's logtest socket, so keep it on an internal network and behind
 whatever the SOC already uses for internal tools. Do not expose it publicly.
 
@@ -401,7 +432,7 @@ pip install --no-index --find-links ../wheels -r requirements.txt
 pip install --no-index -e .
 ```
 
-For Docker, `docker save sigmaforge:latest | gzip > sigmaforge-image.tar.gz`
+For Docker, `docker save sigmaforge:4.0.0rc1 | gzip > sigmaforge-image.tar.gz`
 on the connected machine and `docker load < sigmaforge-image.tar.gz` on the
 isolated one.
 
@@ -410,13 +441,13 @@ isolated one.
 ## Using a shared instance
 
 If someone has already set this up on a staging box, you do not need to
-install anything. Open the URL they give you and use the four views:
+install anything. Open the URL they give you and use the pages:
 
+- **Migrate** — what a ruleset keeps and loses on Wazuh 5.
 - **Convert** — paste a rule or drop a file, pick the formats, read the
   Dependencies section underneath the output.
-- **Explore** — load a rules directory and see the parent/child tree grouped
-  by use case. Click a rule for its blast radius: everything that breaks if
-  you change it.
+- **Explore** — the parent/child tree, grouped by use case. Click a rule to see
+  everything that depends on it.
 - **Check** — the linter, over a whole ruleset.
 - **Log test** — a raw log against the rules, to see what fires.
 

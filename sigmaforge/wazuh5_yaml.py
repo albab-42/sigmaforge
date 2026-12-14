@@ -66,7 +66,7 @@ DEFAULT_SCHEMA: Dict[str, Any] = {
     },
     "emit_normalize": True,
     "schema_reference": "wazuh/wazuh v5.0.0-beta5",
-    "metadata_author": "Detection engineering",
+    "metadata_author": "SOC detection engineering",
     "keyword_field": "event.original",
     "parent_marker_field": "~wazuh.rule.parent",
     "level_field": "rule.level",

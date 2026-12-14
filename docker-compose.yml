@@ -1,11 +1,11 @@
 services:
   sigmaforge:
     build: .
-    image: sigmaforge:1.0.0
+    image: sigmaforge:4.0.0rc1
     container_name: sigmaforge
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:${SIGMAFORGE_PORT:-8787}:8787"
     environment:
       # Point at the Wazuh API so Log test uses the real engine. Leave the URL
       # empty and SigmaForge falls back to offline pattern matching.

@@ -105,10 +105,19 @@ def wrap(text: str, indent: str = "", width: Optional[int] = None) -> str:
     return "\n".join(indent + line for line in lines)
 
 
+def default_base_dir() -> str:
+    """Where config/ is: $SIGMAFORGE_HOME, the current folder, or the installation itself."""
+    if os.environ.get("SIGMAFORGE_HOME"):
+        return os.environ["SIGMAFORGE_HOME"]
+    if os.path.exists(os.path.join("config", "wcs_fields.json")):
+        return "."
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sigmaforge", description=__doc__.splitlines()[0])
     parser.add_argument("--settings", default=None, help="path to settings.yml")
-    parser.add_argument("--base-dir", default=os.environ.get("SIGMAFORGE_HOME", "."))
+    parser.add_argument("--base-dir", default=default_base_dir(), help="the folder that holds config/")
     parser.add_argument("--color", choices=["auto", "always", "never"], default="auto",
                         help="colour output. 'auto' turns it off when the console cannot "
                              "render ANSI, which is the default on classic Windows PowerShell")
@@ -119,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument("-f", "--from", dest="source", default="auto",
                          choices=["auto", "sigma", "wazuh-xml", "wazuh5-yaml", "elastalert2"])
     convert.add_argument("-t", "--to", dest="target", required=True,
-                         choices=["sigma", "wazuh-xml", "wazuh5-yaml", "elastalert2"])
+                         choices=["sigma", "wazuh-xml", "wazuh5", "wazuh5-yaml", "elastalert2"])
     convert.add_argument("-o", "--output", default="-")
     convert.add_argument("--start-id", type=int, default=None, help="first rule id to allocate")
     convert.add_argument("--strict", action="store_true", help="exit non-zero if any warning is raised")
@@ -141,13 +150,25 @@ def build_parser() -> argparse.ArgumentParser:
     deps.add_argument("-f", "--from", dest="source", default="auto",
                       choices=["auto", "sigma", "wazuh-xml", "wazuh5-yaml", "elastalert2"])
     deps.add_argument("-t", "--to", dest="target", required=True,
-                      choices=["sigma", "wazuh-xml", "wazuh5-yaml", "elastalert2"])
+                      choices=["sigma", "wazuh-xml", "wazuh5", "wazuh5-yaml", "elastalert2"])
     deps.add_argument("--context", nargs="*", default=[], metavar="PATH",
                       help="rules to resolve if_sid/if_group against, without converting them (e.g. /var/ossec/ruleset/rules). Directories are walked.")
     deps.add_argument("--json", action="store_true")
     deps.add_argument("--markdown", action="store_true")
     deps.add_argument("-o", "--output", default="-")
     deps.add_argument("--fail-on-blocker", action="store_true")
+
+    mig = sub.add_parser("migrate", help="convert a whole ruleset to Wazuh 5 and report what carries over")
+    mig.add_argument("paths", nargs="+", help="rule files, folders, or a .zip/.tar.gz of them")
+    mig.add_argument("-o", "--out", default=None, metavar="DIR", help="write the rules and the report here")
+    mig.add_argument("--alerts", default=None, metavar="FILE",
+                     help="alerts.json or a rule,count CSV: also report coverage by alert volume")
+    mig.add_argument("--child-alerts", choices=["both", "deepest"], default="both",
+                     help="both: parent and child each alert, as Wazuh 5 does; deepest: silence the parent "
+                          "where a converted child matches, as Wazuh 4 does")
+    mig.add_argument("--case", choices=["fold", "literal"], default="fold")
+    mig.add_argument("--unbound-match", choices=["message", "quarantine", "block"], default="message")
+    mig.add_argument("--json", action="store_true", help="print the summary as JSON")
 
     lint_cmd = sub.add_parser("lint", help="find breakage in a ruleset")
     lint_cmd.add_argument("paths", nargs="+", help="rule files or directories")
@@ -481,6 +502,46 @@ def cmd_logtest(args, converter: Converter) -> int:
     return 0
 
 
+def cmd_migrate(args, converter: Converter) -> int:
+    from . import migrate
+    workspace = Workspace(converter)
+    for path in args.paths:
+        if path.lower().endswith((".zip", ".tar.gz", ".tgz", ".tar")):
+            with open(path, "rb") as handle:
+                workspace.load_archive(handle.read())
+        else:
+            workspace.load_paths([path], replace=False)
+    for error in workspace.errors:
+        print(paint(f"error  {error}", RED), file=sys.stderr)
+    if not workspace.rules:
+        print(paint("no rules found", RED), file=sys.stderr)
+        return 1
+    done = migrate.run(converter, workspace.rules, workspace.sigma, workspace.errors, case=args.case,
+                       unbound_match=args.unbound_match, child_alerts=args.child_alerts)
+    weighed = None
+    if args.alerts:
+        with open(args.alerts, encoding="utf-8", errors="replace") as handle:
+            weighed = done.weigh(migrate.count_alerts(handle))
+    s = done.summary()
+    if args.out:
+        done.write(args.out, weighed)
+    if args.json:
+        print(json.dumps({**s, "alerts": weighed} if weighed else s, indent=2))
+    else:
+        c = s["counts"]
+        print(f"{c['converted']} of {s['can_alert']} rules that can alert convert ({s['share']}%)")
+        print(f"  {c['todo']:>6}  not mapped yet\n  {c['gap']:>6}  Wazuh {s['target']} cannot express\n"
+              f"  {c['defect']:>6}  broken in Wazuh 4\n  {s['silent']:>6}  never alert in Wazuh 4 (not counted)")
+        if weighed and weighed["total"]:
+            print(f"{weighed['converted']:,} of {weighed['total']:,} alerts "
+                  f"({100 * weighed['converted'] / weighed['total']:.1f}%) come from rules that convert")
+        for e in s["enable"]:
+            print(paint(f"enable the {e['integration']} integration first ({e['rules']} rules)", YELLOW))
+        if args.out:
+            print(paint(f"wrote {args.out}: {len(done.docs)} rules, REPORT.md, coverage.csv", GREEN))
+    return 1 if workspace.errors else 0
+
+
 def cmd_serve(args, converter: Converter) -> int:
     import uvicorn
 
@@ -505,6 +566,7 @@ def main(argv: List[str] | None = None) -> int:
         "lint": cmd_lint,
         "graph": cmd_graph,
         "logtest": cmd_logtest,
+        "migrate": cmd_migrate,
         "serve": cmd_serve,
     }
     return handlers[args.command](args, converter)

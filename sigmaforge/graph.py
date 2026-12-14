@@ -138,6 +138,13 @@ def build_graph(rules: List[Rule], domains=None) -> RuleGraph:
             referenced_external.add(parent)
         graph.edges.append(Edge(source=parent, target=child, kind=kind, dangling=dangling))
 
+    # Wazuh hangs an if_group rule under the members it has already loaded, never under
+    # later ones. Linking every member drew loops between siblings that do not exist.
+    position: Dict[str, int] = {}
+    for n, rule in enumerate(rules):
+        if rule.id:
+            position.setdefault(rule.id, n)
+
     for rule in rules:
         if not rule.id:
             continue
@@ -153,7 +160,7 @@ def build_graph(rules: List[Rule], domains=None) -> RuleGraph:
                 group = group.strip()
                 if not group:
                     continue
-                members = group_members.get(group, [])
+                members = [m for m in group_members.get(group, []) if position[m] < position[rule.id]]
                 if members:
                     for member in members:
                         if member != rule.id:
