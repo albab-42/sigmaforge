@@ -10,16 +10,40 @@ Moves Wazuh 4 rules to Wazuh 5, and converts between Wazuh, Sigma and ElastAlert
 
 It runs in a browser, a terminal or a CI job. Nothing is sent anywhere: no CDN, no web fonts, no telemetry.
 
-New here? [SETUP.md](SETUP.md) goes from install to a first migration. [DEPENDENCIES.md](DEPENDENCIES.md) explains
-every note the tool prints. [WAZUH5.md](WAZUH5.md) records what was verified about Wazuh 5 itself.
+> **Status: 4.0.0rc2, a release candidate.** Converted rules pass the rule test of a Wazuh 5.0.0 lab server. A live
+> finding from a rule in a custom space has not been shown yet, so keep Wazuh 4 running until you have seen one.
+
+| Read | For |
+|---|---|
+| [Manual (PDF)](docs/SigmaForge-Manual.pdf) | Every page and command, with screenshots |
+| [SETUP.md](SETUP.md) | Install and a first migration, step by step |
+| [DEPENDENCIES.md](DEPENDENCIES.md) | What each note the tool prints means |
+| [WAZUH5.md](WAZUH5.md) | What was verified about Wazuh 5 itself |
+| [HANDOVER.md](HANDOVER.md) | Maintaining the project |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 
 ---
 
 ## Start it
 
+Python 3.10 or newer is needed.
+
+Linux and macOS:
+
 ```bash
+git clone https://github.com/albab-42/sigmaforge.git && cd sigmaforge
 make setup && source .venv/bin/activate
 sigmaforge serve                 # http://127.0.0.1:8787
+```
+
+Windows PowerShell:
+
+```powershell
+git clone https://github.com/albab-42/sigmaforge.git; cd sigmaforge
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -e .
+sigmaforge serve
 ```
 
 Or with Docker: `cp .env.example .env && docker compose up -d --build`.
