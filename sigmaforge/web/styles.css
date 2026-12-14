@@ -112,6 +112,7 @@ select { padding-right: 6px; max-width: 100%; }
 .ruleset p { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
 .rail-foot { margin-top: auto; padding: 0 8px; font-size: 12px; color: var(--text-2); display: grid; gap: 4px; }
 .foot-row { display: flex; justify-content: space-between; align-items: center; }
+.finds a { color: var(--accent); }
 .rail-foot .link { font-size: 12px; }
 
 /* ---------------------------------------------------------------- views */

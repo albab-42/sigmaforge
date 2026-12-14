@@ -449,3 +449,53 @@ def test_wazuh5_codes_are_documented():
     used = set(re.findall(r'(?:Block|note)\(\s*"([A-Z][A-Z0-9]+(?:-[A-Z0-9]+)*)"', source))
     assert len(used) > 40
     assert not sorted(c for c in used if f"`{c}`" not in doc)
+
+
+def test_shipped_rules_with_high_ids_are_not_yours(converter):
+    ws = Workspace(converter)
+    high = next(i for i in converter.stock._raw if int(i) > 99999)
+    ws.load_text(group(rule(high, "<match>a</match>"), rule("130100", "<match>b</match>")), "0330-sysmon_rules.xml", "wazuh-xml")
+    report = ws.lint()
+    assert report.shipped == 1 and report.checked == 1
+
+
+def test_offline_logtest_never_names_a_winner(converter):
+    """A 9 in a timestamp is not `Severity 9`, and an exclusion that holds is not a match."""
+    from sigmaforge.logtest import run_offline
+
+    ws = Workspace(converter)
+    ws.load_text(group(rule("130100", '<field name="Severity">9|10</field>', 14),
+                       rule("130101", '<field name="status" negate="yes">200</field>', 12),
+                       rule("130102", "<match>invalid user</match>", 5),
+                       rule("130103", '<field name="Severity">7</field>', 9)), "a.xml", "wazuh-xml")
+    result = run_offline("Dec 14 09:14:22 gateway sshd[812]: Invalid user admin from 203.0.113.5 port 52210", ws.rules)
+    assert result.rule_id is None and [c["rule_id"] for c in result.candidates] == ["130102"]
+    named = run_offline('{"Severity": "9", "host": "a"}', ws.rules)
+    assert [c["rule_id"] for c in named.candidates] == ["130100"]
+
+
+@pytest.mark.parametrize("command", [["lint", "nope", "--fail-on", "error"], ["lint", "nope"], ["graph", "nope"],
+                                     ["logtest", "a line", "--paths", "nope"], ["convert", "nope", "-t", "wazuh5"]])
+def test_cli_fails_on_a_path_that_does_not_exist(command, capsys):
+    """A typing mistake in a pipeline used to pass as a clean check."""
+    assert cli(["--base-dir", ROOT, *command]) == 1
+    assert "nope" in capsys.readouterr().err
+
+
+def test_own_integration_name_changes_only_where_the_rule_is_stored():
+    """Checks on what an event contains were tied to the name `windows`; a renamed route switched them off."""
+    from sigmaforge.service import load_settings
+    rules = group(CERTUTIL, rule("130190", "<if_sid>60009</if_sid><match>some text</match>"))
+
+    def migrated(routes):
+        fresh = Converter(load_settings(os.path.join(ROOT, "config", "settings.yml")), base_dir=ROOT)
+        fresh.w5_target.routes.update(routes)
+        ws = Workspace(fresh)
+        ws.load_text(rules, "local.xml", "wazuh-xml")
+        return ws.migration()
+
+    plain = migrated({})
+    own = migrated({"product:windows": "my-windows", "decoder:windows_eventchannel": "my-windows"})
+    assert [r["status"] for r in plain.rows] == [r["status"] for r in own.rows]
+    assert {k: d["detection"] for k, d in plain.docs.items()} == {k: d["detection"] for k, d in own.docs.items()}
+    assert {d["logsource"]["product"] for d in own.docs.values()} == {"my-windows"}

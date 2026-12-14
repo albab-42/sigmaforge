@@ -92,10 +92,10 @@ def lint(rules: List[Rule], graph: Optional[RuleGraph] = None, known_fields: Opt
 
     # With a whole manager loaded, 4,300 rules are Wazuh's. Their quirks are not the
     # reader's to fix, and 3,321 of them used to bury the dozen findings that were.
-    report.shipped = sum(1 for r in rules if _is_shipped(r.id, r.source_name))
+    report.shipped = sum(1 for r in rules if _is_shipped(r.id, r.source_name, stock))
     report.checked = len(rules) - report.shipped
-    own = {str(r.id) for r in rules if r.id and not _is_shipped(r.id, r.source_name)}
-    report.findings = [f for f in report.findings if not _is_shipped(f.rule_id, f.source)
+    own = {str(r.id) for r in rules if r.id and not _is_shipped(r.id, r.source_name, stock)}
+    report.findings = [f for f in report.findings if not _is_shipped(f.rule_id, f.source, stock)
                        and not (f.code == "CY001" and not own & set(f.detail.split(" -> ")))]
     return report
 
@@ -103,9 +103,15 @@ def lint(rules: List[Rule], graph: Optional[RuleGraph] = None, known_fields: Opt
 _SHIPPED_FILE = re.compile(r"^0\d{3}-.+\.xml$")
 
 
-def _is_shipped(rule_id: Optional[str], source: Optional[str]) -> bool:
-    """A rule from a file Wazuh ships (0010-rules_config.xml ... 0998-...), as it shipped it."""
-    return bool(_SHIPPED_FILE.match(source or "")) and str(rule_id or "").isdigit() and int(rule_id) <= STOCK_ID_MAX
+def _is_shipped(rule_id: Optional[str], source: Optional[str], stock=None) -> bool:
+    """A rule from a file Wazuh ships (0010-rules_config.xml ... 0998-...), as it shipped it.
+
+    Fifty shipped rules (Sysmon, Unbound, FireEye) have ids above 99999, so the id alone does not decide.
+    """
+    rid = str(rule_id or "")
+    if not _SHIPPED_FILE.match(source or "") or not rid.isdigit():
+        return False
+    return int(rid) <= STOCK_ID_MAX or bool(stock and stock.has(rid))
 
 
 # --------------------------------------------------------------------------

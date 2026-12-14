@@ -359,6 +359,27 @@ class W5Target:
             keys.append(f"product:{ls['product']}")
         return keys
 
+    def origin(self, logsource: Dict[str, str], groups: Sequence[str] = ()) -> str:
+        """The shipped integration whose decoders write these events.
+
+        `route` is where the rule is stored, and an operator may rename that. What an event
+        contains does not change with it, so every check on content asks this one.
+        """
+        if logsource.get("integration5"):
+            return logsource["integration5"]
+        keys = [f"product:{logsource.get('product')}", f"decoder:{logsource.get('decoder')}",
+                f"category:{logsource.get('category')}"]
+        if logsource.get("decoder") not in (None, "", "json", "syslog"):
+            keys[0], keys[1] = keys[1], keys[0]
+        keys += [f"group:{group}" for group in groups]
+        for key in keys:
+            if key in NO_INTEGRATION or key.split(":", 1)[1] in NO_INTEGRATION:
+                break                                # read by the operator's own decoders, if by any
+            if key in DEFAULT_ROUTES:
+                self.route(logsource, groups)        # still refused when the operator says so
+                return DEFAULT_ROUTES[key]
+        return self.route(logsource, groups)
+
     def route(self, logsource: Dict[str, str], groups: Sequence[str] = ()) -> str:
         if logsource.get("integration5"):
             return logsource["integration5"]
@@ -1396,7 +1417,7 @@ class Compiler:
                     guards[name] = guard_fields
             cond = self._rewrite_condition(out, str(cond), names, new_det, guards, expand)
             cond = self._imply(out, ls, new_det, cond)
-            ls = self._field_scope(out, new_det, ls, self.t.route(ls))
+            ls = self._field_scope(out, new_det, ls, self.t.origin(ls))
             self._backend_safe_det(out, new_det)
             new_det["condition"] = cond
             body = self._envelope(out, doc, ls, new_det, source="sigma")
@@ -1932,7 +1953,7 @@ class Compiler:
             self._check_outcome_scope(det)
             self._check_message_scope(det, rule)
             ls = self._field_scope(out, det, dict(rule.logsource or {}),
-                                   self.t.route(rule.logsource or {}, _route_groups(rule)))
+                                   self.t.origin(rule.logsource or {}, _route_groups(rule)))
             self._backend_safe_det(out, det)
             det["condition"] = cond
             doc = {
@@ -2331,7 +2352,7 @@ class Compiler:
             # keyword would instead test every field of every event.
             if self._keyword_field:
                 wcs = self._keyword_field
-            elif self.t.route(rule.logsource or {}, _route_groups(rule)) == "windows":
+            elif self.t.origin(rule.logsource or {}, _route_groups(rule)) == "windows":
                 # 4.x matched the whole eventchannel JSON: "some field contains
                 # X", which is what an unbound Sigma keyword means.
                 wcs = ""
@@ -2446,7 +2467,7 @@ class Compiler:
         if not must and not parents <= {n.split("_not_")[0] for n in uses}:
             return          # another parent alternative still works without the text
         try:
-            product = self.t.route(rule.logsource or {}, _route_groups(rule))
+            product = self.t.origin(rule.logsource or {}, _route_groups(rule))
         except Block:
             return          # reported by the route itself
         datasets = {v for sel in det.values() if isinstance(sel, dict) for k, vs in sel.items()
