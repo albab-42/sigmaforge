@@ -829,7 +829,7 @@ def test_converter_does_not_depend_on_the_working_directory(tmp_path, monkeypatc
                             "wazuh-xml", "t.xml")
     folded = inherit.fold_parents(rules, scope=conv.stock.scope_for(rules)).rules
     assert folded[0].raw.get("folded_parents") == ["60001", "60000"], folded[0].raw
-    assert len(conv.logsources.__dict__) and conv.base_dir.endswith("sigmaforge")
+    assert len(conv.logsources.__dict__) and os.path.samefile(conv.base_dir, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def test_child_alerts_deepest_silences_parent_where_child_matches():

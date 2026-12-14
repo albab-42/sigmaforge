@@ -1,0 +1,27 @@
+# Changelog
+
+Each version below has a Git tag. Version 2 was never archived, so it has no tag.
+
+## 4.0.0rc2 (2026-12-14)
+
+- The offline log test no longer names a winning rule. It lists rules whose pattern fits the line, best match first.
+- Check recognises the 50 rules Wazuh ships with ids above 99999 and no longer counts them as yours.
+- `lint`, `graph` and `logtest` exit with an error when a path does not exist. Before, a mistyped folder passed as clean.
+- Sending a source to your own integration no longer switches off the checks on what its events contain.
+
+## 4.0.0rc1 (2026-12-14)
+
+- New target: the Sigma rules that Wazuh 5.0.0 loads. The beta5 format of version 3 remains readable as `wazuh5-yaml`.
+- Migrate, for a whole ruleset at once, in the browser and on the command line.
+- New interface with light and dark themes.
+- Corrections to the XML reader, case sensitivity and the checker, listed in the [README](README.md#what-version-4-changed).
+
+## 3.0.0 (2026-09-17)
+
+- Converted rules are anchored to the stock Wazuh rule that decodes their source.
+- Alternatives that differ in one field's values are merged instead of written as separate rules.
+- Wider field maps, support for Wazuh rule variables, and a bundled index of the stock rules.
+
+## 1.1.0 (2026-09-09)
+
+- First archived version: conversion between Wazuh 4, Sigma and ElastAlert2, the rule tree, the checker and the log test.
