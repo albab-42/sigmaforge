@@ -1,7 +1,9 @@
+<p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.svg">
   <img src="docs/images/banner-light.svg" alt="SigmaForge: move Wazuh 4 rules to Wazuh 5, and see what does not carry over" width="100%">
 </picture>
+</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/version-4.0.0rc3-00796d?style=flat-square" alt="version: 4.0.0rc3">
@@ -20,10 +22,12 @@
 SigmaForge converts detection rules and tells you when a conversion would change what a rule detects. It runs on your own
 machine, in a browser, a terminal or a CI job. Your rules are not sent anywhere.
 
+<p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/flow-dark.svg">
   <img src="docs/images/flow-light.svg" alt="Wazuh 4, Sigma and ElastAlert2 rules go in. Wazuh 5 rules, alerting monitors, other formats and a report come out" width="100%">
 </picture>
+</p>
 
 > [!IMPORTANT]
 > This is a release candidate. Converted rules pass the rule test of a Wazuh 5.0.0 lab server, but a live finding from a
@@ -31,10 +35,12 @@ machine, in a browser, a terminal or a CI job. Your rules are not sent anywhere.
 
 ## Migrate a whole ruleset
 
+<p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/migrate-dark.png">
   <img src="docs/images/migrate-light.png" alt="The Migrate page: 33.3% of the stock Wazuh 4 rules convert, with the reasons for the rest and what to change on the server first" width="100%">
 </picture>
+</p>
 
 Choose a folder, and every rule in it and its subfolders gets one result:
 
