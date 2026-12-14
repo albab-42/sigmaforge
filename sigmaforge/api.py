@@ -113,6 +113,7 @@ def convert(payload: ConvertRequest) -> Dict[str, Any]:
         "output": result.output,
         "warnings": result.warnings,
         "errors": result.errors,
+        "monitors": result.monitors,
         "stats": result.stats,
         "ok": result.ok,
         "dependencies": result.dependencies.to_dict() if result.dependencies else None,
@@ -183,7 +184,7 @@ def _migration(child_alerts: str):
 @app.get("/api/migration")
 def migration(child_alerts: str = "both") -> Dict[str, Any]:
     done = _migration(child_alerts)
-    slim = [{k: v for k, v in row.items() if k not in ("notes", "problems")} for row in done.rows]
+    slim = [{k: v for k, v in row.items() if k not in ("notes", "problems", "counts")} for row in done.rows]
     return {"summary": done.summary(), "rows": slim}
 
 
@@ -198,7 +199,7 @@ def migration_rule(key: str, child_alerts: str = "both") -> Dict[str, Any]:
         rule = next((r for r in reversed(workspace.rules) if str(r.id) == row["id"]), None)
         source = rule.raw.get("xml", "") if rule else ""
     why = REASONS.get(row["reason_key"])
-    return {**row, "yaml": done.rule_yaml(key), "source": source,
+    return {**row, "yaml": done.rule_yaml(key), "monitor": done.monitor_json(key), "source": source,
             "what": why[2] if why else "", "todo": why[3] if why else ""}
 
 

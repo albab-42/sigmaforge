@@ -1,5 +1,6 @@
 /* One rule, or a few, pasted in. */
 import { $, $$, api, copyText, esc, highlight, loaded, num, plural, post, saveText, store, toast } from "./core.js";
+import { droppedFiles, isRuleset, loadFiles } from "./load.js";
 
 /* Each sample shows what its source format makes hard: an inherited parent, and an OR. */
 const SAMPLES = {
@@ -39,12 +40,18 @@ const input = $("#input");
 let output = "";
 let outputFormat = "";
 let run = 0;
+let shown = null;          // the last answer, { result, target }
+let tab = "rules";
+let version = 0;
 
 export function render() {
   $("#scope-hint").textContent = loaded()
     ? `Parents and exceptions come from your ${num(store.summary.rules)} loaded rules.`
     : "Parents and exceptions come from the Wazuh 4 rules that ship with SigmaForge. Load your own if you changed them.";
   options();
+  // Newly loaded rules can be what the last conversion was missing.
+  if (shown && version !== store.version) convert();
+  version = store.version;
 }
 
 async function detected() {
@@ -62,7 +69,8 @@ async function options() {
 
 let timer;
 input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(options, 300); });
-["src-format", "dst-format"].forEach((id) => $("#" + id).addEventListener("change", () => { options(); if (output) convert(); }));
+["src-format", "dst-format"].forEach((id) => $("#" + id).addEventListener("change", () => { options(); if (shown) convert(); }));
+input.addEventListener("paste", () => setTimeout(convert));
 
 $("#load-sample").addEventListener("click", () => {
   const sigma = $("#src-format").value === "sigma" || $("#dst-format").value === "wazuh-xml";
@@ -87,24 +95,66 @@ async function convert() {
     if (mine !== run) return;
     show(result, target);
   } catch (error) {
-    if (mine === run) toast(error.message, true);
+    // The old result must not stay on screen as if it were the answer.
+    if (mine === run) show({ errors: [error.message] }, $("#dst-format").value);
   } finally {
     if (mine === run) button.disabled = false;
   }
 }
 
 function show(result, target) {
-  output = result.output || "";
-  outputFormat = target;
-  $("#output").innerHTML = output ? highlight(output) : "";
-  $("#output").scrollTop = 0;
-  $("#dst-label").textContent = NAMES[target];
+  shown = { result, target };
+  const monitors = result.monitors || [];
   const s = result.stats || {};
-  $("#out-stats").textContent = s.rules_in ? `${plural(s.rules_in, "rule")} in, ${num(s.rules_out)} out` : "";
-  $("#copy-output").disabled = $("#download-output").disabled = !output;
+  tab = monitors.length && !s.rules_out ? "monitors" : "rules";
+  $("#dst-label").textContent = NAMES[target];
+  $("#out-stats").textContent = s.rules_in ? `${plural(s.rules_in, "rule")} in, ${num(s.rules_out)} out`
+    + (monitors.length ? `, ${plural(monitors.length, "monitor")}` : "") : "";
+  pane();
   $("#convert-notes").innerHTML = notes(result, target);
   const copy = $("#copy-notes");
   if (copy) copy.addEventListener("click", () => copyText(markdown(result.dependencies), "Notes"));
+}
+
+/* The result box: rules, monitors, or why there are neither. It is never just blank. */
+function pane() {
+  const { result, target } = shown;
+  const monitors = result.monitors || [];
+  const both = monitors.length > 0 && Boolean(result.output);
+  const s = result.stats || {};
+  outputFormat = tab === "monitors" ? "monitor" : target;
+  output = tab === "monitors" ? (monitors.length === 1 ? monitors[0].text : `[\n${monitors.map((m) => m.text.trim()).join(",\n")}\n]\n`)
+    : result.output || "";
+  const tabs = $("#out-tabs");
+  tabs.hidden = !both;
+  $("#dst-label").hidden = both;
+  if (both) {
+    tabs.innerHTML = [["monitors", monitors.length > 1 ? "Monitors" : "Monitor"], ["rules", s.rules_out ? "Rules" : s.counted_out > 1 ? "Rules it counts" : "Rule it counts"]]
+      .map(([key, word]) => `<button type="button" data-tab="${key}" aria-pressed="${tab === key}">${word}</button>`).join("");
+    $$("button", tabs).forEach((b) => b.addEventListener("click", () => { tab = b.dataset.tab; pane(); $(`[data-tab="${tab}"]`).focus(); }));
+  }
+  const why = $("#output-why");
+  why.hidden = Boolean(output);
+  $("#output").hidden = !output;
+  $("#output").innerHTML = output ? highlight(output) : "";
+  $("#output").scrollTop = 0;
+  if (!output) {
+    why.innerHTML = reason(result);
+    const load = $("#why-load");
+    if (load) load.addEventListener("click", () => $("#ruleset-load").click());
+  }
+  $("#copy-output").disabled = $("#download-output").disabled = !output;
+}
+
+function reason(result) {
+  const blocks = result.dependencies ? result.dependencies.items.filter((i) => i.severity === "blocker") : [];
+  const lines = (result.errors || []).length ? result.errors.map((e) => [e, ""])
+    : blocks.length ? blocks.map((b) => [capital(b.note.replace(/^not written: /, "")), b.detail])
+    : [["These rules never alert in Wazuh 4, so there is nothing to write.", ""]];
+  return `<b>No rule was written</b>${lines.slice(0, 3).map(([note, detail]) =>
+    `<p>${esc(note)}</p>${detail ? `<p class="muted">${esc(detail)}</p>` : ""}`).join("")}
+    ${lines.length > 3 ? `<p class="muted">${num(lines.length - 3)} more reasons below.</p>` : ""}
+    ${lines.some(([, d]) => /then convert again/.test(d)) ? `<button class="btn" type="button" id="why-load">${loaded() ? "Load other rules" : "Load your rules"}</button>` : ""}`;
 }
 
 const GROUPS = [["blocker", "Fix"], ["attention", "Confirm"], ["info", "Note"]];
@@ -131,13 +181,17 @@ function notes(result, target) {
   const toConfirm = count("attention");
   const silent = (result.stats && result.stats.silent) || 0;
   let head;
-  if (!output && target === "wazuh5") head = blocked ? "No rule was written" : "Nothing to convert";
+  const made = (result.monitors || []).length;
+  if (made) {
+    head = [written ? `${plural(written, "rule")} written` : "", `${plural(made, "monitor")} written`].filter(Boolean).join(", ")
+      + (blocked ? `, ${num(result.stats.rules_in - written - silent - made)} not` : "");
+  } else if (!result.output && target === "wazuh5") head = blocked ? "No rule was written" : "Nothing to convert";
   else if (blocked && target === "wazuh5") head = `${plural(written, "rule")} written, ${num(result.stats.rules_in - written - silent)} not`;
   else if (blocked) head = blocked === 1 ? "Fix one thing before you deploy this" : `Fix ${blocked} things before you deploy this`;
   else head = `${plural(written, "rule")} written`;
   const tail = blocked && target !== "wazuh5" ? "As it stands, at least one rule is wrong or will never fire."
     : toConfirm ? `${plural(toConfirm, "assumption")} to confirm.`
-    : output ? "Nothing to confirm. Try it on a real event before you rely on it." : "";
+    : result.output ? "Nothing to confirm. Try it on a real event before you rely on it." : "";
 
   return `${errorBox}<div class="outcome">${esc(head)} <span class="muted">${esc(tail)}</span>
       <span class="push"></span>${items.length ? `<button class="link" type="button" id="copy-notes">Copy notes</button>` : ""}</div>
@@ -168,13 +222,16 @@ function markdown(report) {
 $("#do-convert").addEventListener("click", convert);
 input.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); convert(); } });
 $("#copy-output").addEventListener("click", () => copyText(output, "Result"));
-$("#download-output").addEventListener("click", () => saveText(output, outputFormat === "wazuh-xml" ? "sigmaforge_rules.xml" : "sigmaforge_rules.yml"));
+$("#download-output").addEventListener("click", () => saveText(output,
+  { "wazuh-xml": "sigmaforge_rules.xml", monitor: "sigmaforge_monitor.json" }[outputFormat] || "sigmaforge_rules.yml"));
 ["dragenter", "dragover"].forEach((t) => input.addEventListener(t, (e) => { e.preventDefault(); input.classList.add("over"); }));
 ["dragleave", "drop"].forEach((t) => input.addEventListener(t, () => input.classList.remove("over")));
 input.addEventListener("drop", async (e) => {
   e.preventDefault();
-  const file = e.dataTransfer.files[0];
-  if (!file) return;
-  input.value = await file.text();
+  const files = await droppedFiles(e.dataTransfer);
+  if (!files.length) return;
+  if (isRuleset(files)) { loadFiles(files, false); return; }
+  input.value = await files[0][1].text();
   options();
+  convert();
 });

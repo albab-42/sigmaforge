@@ -2,6 +2,15 @@
 
 Each version below has a Git tag. Version 2 was never archived, so it has no tag.
 
+## 4.0.0rc3 (2026-12-14)
+
+- Rules that count events (`frequency` with `if_matched_sid` or `if_matched_group`) become alerting monitors for Wazuh 5.
+- A folder is read with all its subfolders, also when it holds archives or backup files. One archive without rules no
+  longer stops the load.
+- Convert runs as soon as a rule is pasted. When no rule can be written, the result box says why.
+- A rule with several parents and no condition of its own now converts.
+- Large Sigma folders load about six times faster.
+
 ## 4.0.0rc2 (2026-12-14)
 
 - The offline log test no longer names a winning rule. It lists rules whose pattern fits the line, best match first.
@@ -14,7 +23,7 @@ Each version below has a Git tag. Version 2 was never archived, so it has no tag
 - New target: the Sigma rules that Wazuh 5.0.0 loads. The beta5 format of version 3 remains readable as `wazuh5-yaml`.
 - Migrate, for a whole ruleset at once, in the browser and on the command line.
 - New interface with light and dark themes.
-- Corrections to the XML reader, case sensitivity and the checker, listed in the [README](README.md#what-version-4-changed).
+- Corrections to the XML reader, case sensitivity and the checker, listed in the [reference](docs/REFERENCE.md#what-version-4-changed).
 
 ## 3.0.0 (2026-09-17)
 

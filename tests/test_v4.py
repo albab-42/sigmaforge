@@ -80,7 +80,7 @@ def test_every_rule_lands_in_one_class(converter):
     assert {r["id"]: r["status"] for r in done.rows} == {
         "130100": "converted", "130101": "gap", "130102": "defect", "130103": "silent"}
     s = done.summary()
-    assert s["counts"] == {"converted": 1, "todo": 0, "gap": 1, "defect": 1}
+    assert s["counts"] == {"converted": 1, "monitor": 0, "todo": 0, "gap": 1, "defect": 1}
     assert s["can_alert"] == 3 and s["silent"] == 1 and s["share"] == 33.3 and s["share_expressible"] == 100.0
     assert {r["key"] for r in s["reasons"]} == {"correlation", "meta"}
     assert set(done.docs) == {"130100"}
@@ -499,3 +499,101 @@ def test_own_integration_name_changes_only_where_the_rule_is_stored():
     assert [r["status"] for r in plain.rows] == [r["status"] for r in own.rows]
     assert {k: d["detection"] for k, d in plain.docs.items()} == {k: d["detection"] for k, d in own.docs.items()}
     assert {d["logsource"]["product"] for d in own.docs.values()} == {"my-windows"}
+
+
+# ---------------------------------------------------------------------- counting rules
+
+
+SSH = rule(130598, "<if_sid>5710,5716,5503</if_sid><group>ssh_failed,</group>", 7)
+BURST = rule(130601, "<if_matched_group>ssh_failed</if_matched_group>", 11, 'frequency="60" timeframe="3600"')
+
+
+def monitor_of(converter, text, *scope):
+    result = converter.convert(text, "wazuh-xml", "wazuh5", scope=space(converter, *scope).rules if scope else None)
+    return result, [json.loads(m["text"]) for m in result.monitors]
+
+
+def test_a_rule_whose_parents_all_convert_needs_no_condition_of_its_own(converter):
+    done = space(converter, group(SSH)).migration()
+    det = done.docs["130598"]["detection"]
+    assert det["condition"] == "((parent_1) or (parent_2) or (parent_3))"
+
+
+def test_a_counting_rule_becomes_a_monitor_with_the_rule_it_counts(converter):
+    result, (body,) = monitor_of(converter, group(BURST), group(SSH))
+    search = body["inputs"][0]["search"]["query"]
+    window, tags = search["query"]["bool"]["filter"]
+    assert tags == {"terms": {"wazuh.rule.tags": ["wazuh4.rule-130598"]}}
+    assert window["range"]["@timestamp"]["gte"] == "{{period_end}}||-3660s"
+    assert search["aggregations"]["counted"]["composite"]["sources"] == [
+        {"wazuh_agent_id": {"terms": {"field": "wazuh.agent.id"}}}]
+    assert body["triggers"][0]["bucket_level_trigger"]["condition"]["script"]["source"] == "params.n >= 60"
+    assert "wazuh4.rule-130598" in result.output and "counted by 130601" in result.output
+    assert result.stats["rules_in"] == 1 and result.stats["rules_out"] == 0 and result.stats["monitors_out"] == 1
+
+
+def test_a_counting_rule_without_its_base_says_what_to_load(converter):
+    result, made = monitor_of(converter, group(BURST))
+    assert not made and not result.output
+    assert "'ssh_failed'" in result.dependencies.items[0].detail and "Load the file" in result.dependencies.items[0].detail
+
+
+def test_a_counted_stock_rule_comes_along(converter):
+    text = group(rule(130110, "<if_matched_sid>5710</if_matched_sid><same_source_ip />", 10, 'frequency="8" timeframe="120"'))
+    result, (body,) = monitor_of(converter, text)
+    sources = body["inputs"][0]["search"]["query"]["aggregations"]["counted"]["composite"]["sources"]
+    assert [list(s)[0] for s in sources] == ["wazuh_agent_id", "source_ip"]
+    assert "wazuh4.rule-5710" in result.output
+
+
+def test_one_event_that_matches_two_counted_rules_counts_once(converter):
+    pair = [rule(i, f"<if_sid>{p}</if_sid><group>two,</group>") for i, p in ((130001, 5710), (130002, 5716))]
+    _, (body,) = monitor_of(converter, group(rule(130003, "<if_matched_group>two</if_matched_group>", 10, 'frequency="5"')),
+                            group(*pair))
+    assert body["inputs"][0]["search"]["query"]["aggregations"]["counted"]["aggregations"]["events"]["cardinality"][
+        "field"] == "event.doc_id"
+    assert body["triggers"][0]["bucket_level_trigger"]["condition"]["buckets_path"] == {"n": "events"}
+
+
+@pytest.mark.parametrize("body,attrs,why", [
+    ("<if_matched_sid>5710</if_matched_sid><user>root</user>", 'frequency="5"', "tests the last event itself"),
+    ("<if_matched_sid>5710</if_matched_sid><different_user />", 'frequency="5"', "differs between events"),
+    ("<if_matched_sid>5710</if_matched_sid>", 'timeframe="60"', "names no frequency"),
+    ("<if_matched_sid>5700</if_matched_sid>", 'frequency="5"', "never alerts"),
+    ("<if_matched_sid>999999</if_matched_sid>", 'frequency="5"', "not loaded"),
+])
+def test_what_a_count_cannot_repeat_is_not_written(converter, body, attrs, why):
+    result, made = monitor_of(converter, group(rule(130009, body, 10, attrs)))
+    assert not made
+    assert why in result.dependencies.items[0].detail
+
+
+def test_monitors_are_counted_apart_and_shipped(converter, tmp_path):
+    done = space(converter, group(SSH, BURST)).migration()
+    s = done.summary()
+    assert s["counts"]["monitor"] == s["monitors"] == 1 and s["counts"]["converted"] == 1
+    assert s["share"] == 50.0 and s["share_expressible"] == 100.0
+    done.write(str(tmp_path))
+    assert json.loads((tmp_path / "monitors" / "130601.json").read_text("utf-8"))["type"] == "monitor"
+    assert "Counting rules" in (tmp_path / "REPORT.md").read_text("utf-8")
+
+
+@pytest.mark.parametrize("target", ["sigma", "elastalert2", "wazuh5"])
+def test_every_target_answers_the_page(target):
+    from fastapi.testclient import TestClient
+    from sigmaforge.api import app
+    answer = TestClient(app).post("/api/convert", json={"content": group(CERTUTIL), "target_format": target})
+    assert answer.status_code == 200 and answer.json()["output"] and answer.json()["monitors"] == []
+
+
+def test_a_folder_is_read_to_the_bottom_and_an_error_names_its_file(converter, tmp_path):
+    deep = tmp_path / "a" / "b c" / "d"
+    deep.mkdir(parents=True)
+    (tmp_path / "one.xml").write_text(group(CERTUTIL), "utf-8")
+    (deep / "two.xml").write_text(group(SSH), "utf-8")
+    (deep / "two.xml.bak").write_text(group(rule(130598, "<if_sid>1</if_sid>", 0)), "utf-8")
+    (deep / "bad.yml").write_text("title: nothing here\n", "utf-8")
+    ws = Workspace(converter)
+    ws.load_paths([str(tmp_path)])
+    assert sorted(r.id for r in ws.rules) == ["130100", "130598"]
+    assert ws.errors and all("bad.yml" in e for e in ws.errors)

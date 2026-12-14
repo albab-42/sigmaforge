@@ -119,6 +119,19 @@ cause. The SigmaHQ and ElastAlert figures of earlier
 versions predate the current compiler and were removed; tools/w5baseline.py
 measures them again.
 
+## Counting rules as alerting monitors
+
+Tested on a 5.0.0 lab server with the alerting plugin it ships (`wazuh-indexer-alerting`):
+
+- All 56 monitors generated from two rulesets were accepted (201). The server refuses more than 10 at a time:
+  `plugins.alerting.monitor.max_monitors` is 10.
+- On synthetic findings, 60 in the window fired and 59 did not. Findings outside the window or of another rule were not
+  counted, and grouping by `source.ip` separated the addresses.
+- One event that matches two counted rules has two findings with one `event.doc_id`. Monitors that count several rules
+  count distinct events, and 12 findings of 6 events stayed below a threshold of 12.
+
+Not shown: a monitor fed by live findings of converted rules, because custom rules raised none on that server (below).
+
 ## What still needs a Wazuh 5 manager
 
 107 of the 127 integrations ship disabled. A rule for a disabled integration is

@@ -324,10 +324,18 @@ def cmd_convert(args, converter: Converter) -> int:
 
     if args.output == "-":
         sys.stdout.write(result.output)
+        for monitor in result.monitors:
+            sys.stdout.write(f"{'---' if result.output else ''}\n# Monitor for rule {monitor['id']}: "
+                             f"POST /_plugins/_alerting/monitors\n{monitor['text']}".lstrip("\n"))
     else:
         os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
         with open(args.output, "w", encoding="utf-8") as handle:
             handle.write(result.output)
+        for monitor in result.monitors:
+            path = f"{os.path.splitext(args.output)[0]}.monitor-{monitor['id']}.json"
+            with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(monitor["text"])
+            print(paint(f"wrote {path}: create it with POST /_plugins/_alerting/monitors", GREEN), file=sys.stderr)
         stats = result.stats
         print(paint(
             f"wrote {args.output}: {stats['rules_in']} in -> {stats['rules_out']} out "
@@ -518,11 +526,7 @@ def cmd_migrate(args, converter: Converter) -> int:
     from . import migrate
     workspace = Workspace(converter)
     for path in args.paths:
-        if path.lower().endswith((".zip", ".tar.gz", ".tgz", ".tar")):
-            with open(path, "rb") as handle:
-                workspace.load_archive(handle.read())
-        else:
-            workspace.load_paths([path], replace=False)
+        workspace.load_paths([path], replace=False)
     for error in workspace.errors:
         print(paint(f"error  {error}", RED), file=sys.stderr)
     if not workspace.rules:
@@ -542,7 +546,7 @@ def cmd_migrate(args, converter: Converter) -> int:
     else:
         c = s["counts"]
         print(f"{c['converted']} of {s['can_alert']} rules that can alert convert ({s['share']}%)")
-        print(f"  {c['todo']:>6}  not mapped yet\n  {c['gap']:>6}  Wazuh {s['target']} cannot express\n"
+        print(f"  {c['monitor']:>6}  counting rules, written as alerting monitors\n  {c['todo']:>6}  not mapped yet\n  {c['gap']:>6}  Wazuh {s['target']} cannot express\n"
               f"  {c['defect']:>6}  broken in Wazuh 4\n  {s['silent']:>6}  never alert in Wazuh 4 (not counted)")
         if weighed and weighed["total"]:
             print(f"{weighed['converted']:,} of {weighed['total']:,} alerts "
@@ -550,7 +554,8 @@ def cmd_migrate(args, converter: Converter) -> int:
         for e in s["enable"]:
             print(paint(f"enable the {e['integration']} integration first ({e['rules']} rules)", YELLOW))
         if args.out:
-            print(paint(f"wrote {args.out}: {len(done.docs)} rules, REPORT.md, coverage.csv", GREEN))
+            extra = f" {len(done.monitors)} monitors," if done.monitors else ""
+            print(paint(f"wrote {args.out}: {len(done.docs)} rules,{extra} REPORT.md, coverage.csv", GREEN))
     return 1 if workspace.errors else 0
 
 

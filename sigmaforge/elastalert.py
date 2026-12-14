@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Tuple
 
 import yaml
 
+from . import yamlio
 from .models import Correlation, FieldMatch, Rule, severity_to_level
 
 
@@ -165,7 +166,7 @@ def load_elastalert(text: str) -> Tuple[List[Rule], List[str], List[str]]:
     errors: List[str] = []
     rules: List[Rule] = []
     try:
-        documents = [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
+        documents = [d for d in yamlio.load_all(text) if isinstance(d, dict)]
     except yaml.YAMLError as exc:
         return [], [], [f"YAML parse error: {exc}"]
 

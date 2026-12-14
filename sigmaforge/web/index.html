@@ -84,14 +84,15 @@
     <div class="panes">
       <div class="pane">
         <div class="pane-head"><label for="input">Input</label><span class="muted" id="src-detected"></span></div>
-        <textarea class="code" id="input" spellcheck="false" placeholder="Paste a Wazuh 4, Sigma or ElastAlert2 rule, or drop a file here."></textarea>
+        <textarea class="code" id="input" spellcheck="false" placeholder="Paste a Wazuh 4, Sigma or ElastAlert2 rule, or drop a file here. A folder dropped here is loaded as your ruleset."></textarea>
       </div>
       <div class="pane">
-        <div class="pane-head"><span id="dst-label">Result</span><span class="muted" id="out-stats"></span>
+        <div class="pane-head"><span id="dst-label">Result</span><span class="tabs" id="out-tabs" role="group" aria-label="What to show" hidden></span><span class="muted" id="out-stats"></span>
           <span class="push"></span>
           <button class="link" id="copy-output" type="button" disabled>Copy</button>
           <button class="link" id="download-output" type="button" disabled>Download</button></div>
         <pre class="code" id="output" tabindex="0" aria-label="Converted rule"></pre>
+        <div class="no-result" id="output-why" hidden></div>
       </div>
     </div>
     <div id="convert-notes" aria-live="polite"></div>

@@ -103,6 +103,7 @@ class ConversionResult:
     rules: List[Rule] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
+    monitors: List[Dict[str, str]] = field(default_factory=list)      # Wazuh 5 only: {id, text}
     stats: Dict[str, Any] = field(default_factory=dict)
     # A dependencies.DependencyReport. Typed loosely to keep models.py free of
     # imports from the modules that import it.
