@@ -218,23 +218,27 @@ def _flatten(obj: Any, prefix: str = "") -> Dict[str, Any]:
 # --------------------------------------------------------------------------
 
 
+# Conditions on the log text itself, which is the one thing offline mode has.
+_TEXT_FIELDS = {"_keyword", "keyword", "full_log", "message", "log"}
+
+
 def run_offline(log: str, rules: List[Rule]) -> LogtestResult:
-    """Pattern-match the raw line. No decoding, so this is a hint, not a verdict."""
+    """Pattern-match the raw line. No decoding, so this lists rules worth a look and never names a winner."""
     candidates: List[Dict[str, Any]] = []
     for rule in rules:
-        if not rule.conditions:
-            continue
-        hits, misses = [], []
+        hits, misses, evidence = [], [], 0
         for match in rule.conditions:
-            matched = _condition_hits_raw(match, log)
+            weight = _raw_evidence(match, log)
             entry = {
                 "field": match.field,
                 "operator": ("must NOT " + match.operator) if match.negate else match.operator,
                 "values": match.values,
                 "negate": match.negate,
             }
-            (hits if matched != match.negate else misses).append(entry)
-        if not hits:
+            (hits if bool(weight) != match.negate else misses).append(entry)
+            if not match.negate:
+                evidence += weight
+        if not evidence:            # an exclusion that holds is true of almost every line
             continue
         candidates.append(
             {
@@ -247,54 +251,68 @@ def run_offline(log: str, rules: List[Rule]) -> LogtestResult:
                 "unmatched": misses,
                 "parent": rule.parent_sid or rule.parent_group,
                 "source": rule.source_name,
+                "evidence": evidence,
             }
         )
-    candidates.sort(key=lambda c: (c["complete"], c["matched"] / max(1, c["total"]), c["level"]), reverse=True)
-
-    best = next((c for c in candidates if c["complete"]), None)
+    candidates.sort(key=lambda c: (c["complete"], c["matched"] / max(1, c["total"]), c["evidence"], c["level"] or 0),
+                    reverse=True)
     return LogtestResult(
         backend="offline",
         ok=True,
         approximate=True,
-        rule_id=best["rule_id"] if best else None,
-        rule_level=best["level"] if best else None,
-        rule_description=best["description"] if best else None,
         candidates=candidates[:25],
         messages=[
-            "Offline mode matches patterns against the raw line only. It does not run decoders, so it cannot "
-            "tell you whether a field was extracted -- point SigmaForge at a manager socket or the Wazuh API "
-            "for a real answer."
+            "Offline mode compares patterns with the raw line. It does not run decoders, so a condition on a "
+            "decoded field only counts when its text is visible in the line. Connect a manager for a real answer."
         ],
     )
 
 
-def _condition_hits_raw(match, log: str) -> bool:
+def _raw_evidence(match, log: str) -> int:
+    """How many characters of the line support this condition; 0 if none do.
+
+    A decoded field cannot be read here. `Severity` matching `9|10` is not supported by a 9 in a
+    timestamp, so a field condition needs its name next to the value, or text long enough to mean something.
+    """
+    on_text = match.field.lower() in _TEXT_FIELDS
+    leaf = re.escape(match.field.rsplit(".", 1)[-1])
+    named = re.search(rf"(?i)(?<![\w.]){leaf}\"?\s*[=:]\s*(?:\"([^\"]*)\"|([^\s,;}}]+))", log) if not on_text else None
+    if match.operator == "exists":
+        return len(match.field) if named else 0
+    best = 0
     for value in match.values:
-        try:
-            if match.operator == "equals":
-                if re.search(rf"(?i)(?:^|\s|=|\"){re.escape(value)}(?:$|\s|\"|,)", log):
-                    return True
-            elif match.operator in ("contains", "keyword"):
-                if value.lower() in log.lower():
-                    return True
-            elif match.operator == "startswith":
-                if re.search(rf"(?i){re.escape(value)}", log):
-                    return True
-            elif match.operator == "endswith":
-                if re.search(rf"(?i){re.escape(value)}", log):
-                    return True
-            elif match.operator == "re":
-                if re.search(value, log):
-                    return True
-            elif match.operator == "exists":
-                if match.field.lower() in log.lower():
-                    return True
-            else:
-                if value.lower() in log.lower():
-                    return True
-        except re.error:
-            continue
-    return False
+        if named:
+            text = named.group(1) if named.group(1) is not None else named.group(2)
+            best = max(best, _found(match, value, text, anchored=True))
+        else:
+            size = _found(match, value, log, anchored=False)
+            if on_text or size >= 4 and _literal(match, value) >= 4:
+                best = max(best, size)
+    return best
+
+
+def _literal(match, value: str) -> int:
+    if match.operator != "re":
+        return len(value)
+    plain = re.sub(r"\(\?[a-z-]+\)|\[[^\]]*\]|\\[A-Za-z]|\{[^}]*\}", " ", value)
+    return max(map(len, re.findall(r"[A-Za-z0-9_-]+", plain)), default=0)
+
+
+def _found(match, value: str, text: str, anchored: bool) -> int:
+    """Length of the match of one value in the text, 0 if there is none."""
+    pattern = value if match.operator == "re" else re.escape(value)
+    if anchored and match.operator in ("equals", "startswith"):
+        pattern = "^" + pattern
+    if anchored and match.operator in ("equals", "endswith"):
+        pattern += "$"
+    if not anchored and match.operator == "equals":
+        pattern = rf"(?<!\w){pattern}(?!\w)"
+    flags = 0 if match.operator == "re" and match.flavor == "pcre2" else re.IGNORECASE
+    try:
+        hit = re.search(pattern, text, flags)
+    except re.error:
+        return 0
+    return max(1, len(hit.group())) if hit else 0
 
 
 # --------------------------------------------------------------------------

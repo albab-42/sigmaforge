@@ -352,9 +352,17 @@ def cmd_convert(args, converter: Converter) -> int:
     return 1 if (args.strict and result.warnings) else 0
 
 
+def load_errors(workspace: Workspace) -> bool:
+    """Say which files could not be read. A check that skipped a file must not look like a clean one."""
+    for error in workspace.errors:
+        print(paint(f"load error  {error}", RED), file=sys.stderr)
+    return bool(workspace.errors)
+
+
 def cmd_lint(args, converter: Converter) -> int:
     workspace = Workspace(converter)
     workspace.load_paths(args.paths)
+    unread = load_errors(workspace)
     report = workspace.lint()
     ranks = {"info": 0, "warning": 1, "error": 2}
     minimum = ranks[args.min_severity]
@@ -363,8 +371,6 @@ def cmd_lint(args, converter: Converter) -> int:
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
-        for error in workspace.errors:
-            print(paint(f"load error  {error}", RED))
         by_source = {}
         for finding in findings:
             by_source.setdefault(finding.source or "(input)", []).append(finding)
@@ -385,6 +391,8 @@ def cmd_lint(args, converter: Converter) -> int:
               f"{paint(str(summary['warnings']) + ' warnings', YELLOW)}  "
               f"{paint(str(summary['info']) + ' info', CYAN)}")
 
+    if unread and (args.fail_on != "never" or not workspace.rules):
+        return 1
     if args.fail_on == "never":
         return 0
     threshold = ranks[args.fail_on]
@@ -394,6 +402,8 @@ def cmd_lint(args, converter: Converter) -> int:
 def cmd_graph(args, converter: Converter) -> int:
     workspace = Workspace(converter)
     workspace.load_paths(args.paths)
+    if load_errors(workspace) and not workspace.rules:
+        return 1
     graph = workspace.graph()
     nodes = {n.id: n for n in graph.nodes}
 
@@ -466,6 +476,8 @@ def cmd_logtest(args, converter: Converter) -> int:
     if args.paths:
         workspace = Workspace(converter)
         workspace.load_paths(args.paths)
+        if load_errors(workspace) and not workspace.rules:
+            return 1
         rules = workspace.rules
 
     runner = LogtestRunner(converter.settings.get("logtest", {}))
@@ -569,7 +581,11 @@ def main(argv: List[str] | None = None) -> int:
         "migrate": cmd_migrate,
         "serve": cmd_serve,
     }
-    return handlers[args.command](args, converter)
+    try:
+        return handlers[args.command](args, converter)
+    except FileNotFoundError as error:
+        print(paint(f"error  {error.filename}: not found", RED), file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
