@@ -170,7 +170,8 @@ exceptions resolve against your own version of the stock rules.
 sudo tar czf wazuh-rules.tar.gz -C / var/ossec/ruleset/rules var/ossec/etc/rules
 ```
 
-**2. Drop the archive on the Migrate page.** A few seconds later you see how
+**2. Drop the archive on the Migrate page**, or a folder: it is read with all
+its subfolders. A few seconds later you see how
 much carries over, and why the rest does not. Click a bar or a reason to list
 its rules, and a rule to see both versions.
 
@@ -432,7 +433,7 @@ pip install --no-index --find-links ../wheels -r requirements.txt
 pip install --no-index -e .
 ```
 
-For Docker, `docker save sigmaforge:4.0.0rc2 | gzip > sigmaforge-image.tar.gz`
+For Docker, `docker save sigmaforge:4.0.0rc3 | gzip > sigmaforge-image.tar.gz`
 on the connected machine and `docker load < sigmaforge-image.tar.gz` on the
 isolated one.
 

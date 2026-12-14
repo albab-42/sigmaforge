@@ -28,6 +28,7 @@ from .models import ConversionResult, Rule
 FORMATS = ("sigma", "wazuh-xml", "wazuh5", "wazuh5-yaml", "elastalert2")
 LEGACY_FORMATS = {"wazuh5-yaml": "the Wazuh 5 beta asset format, which 5.0.0 does not load; use wazuh5"}
 RULE_EXTENSIONS = (".yml", ".yaml", ".xml")
+ARCHIVES = (".zip", ".tar.gz", ".tgz", ".tar")
 
 
 # The repo root (the folder holding config/). Relative config paths resolve
@@ -275,16 +276,36 @@ class Converter:
             return ConversionResult(warnings=warnings, errors=errors or ["no rules found in the input"])
         sigma = ([(source_name or "input", d) for d in migrate.sigma_documents(text)]
                  if source_format == "sigma" else [])
-        context = migrate.context_for(rules, scope or []) if source_format == "wazuh-xml" else []
-        done = migrate.run(self, context + rules, sigma, target=self.w5_target,
-                           only={str(r.id) for r in rules} if source_format == "wazuh-xml" else None)
+        own = {str(r.id) for r in rules}
+        counted: List[Rule] = []
+        context: List[Rule] = []
+        if source_format == "wazuh-xml":
+            # A rule that counts others is worth nothing without them, so they are converted along.
+            counted = migrate.counted_rules(rules, scope or [], self.stock)
+            context = migrate.context_for(counted + rules, scope or [])
+        done = migrate.run(self, context + counted + rules, sigma, target=self.w5_target,
+                           only=own | {str(r.id) for r in counted} if source_format == "wazuh-xml" else None)
+        extra: Dict[str, List[str]] = {}            # converted counted rule -> the input rules that count it
+        if counted:
+            for row in done.rows:
+                for i in row.get("counts") or []:
+                    if row["id"] in own and i not in own:
+                        extra.setdefault(i, []).append(row["id"])
+            done.rows = [row for row in done.rows if row["id"] in own or row["id"] in extra]
+            done.docs = {k: d for k, d in done.docs.items() if k in own or k in extra}
+            done.monitors = {k: m for k, m in done.monitors.items() if k in own}
         result = ConversionResult(rules=rules, warnings=list(warnings), errors=list(errors))
-        result.output = "---\n".join(done.rule_yaml(k) for k in done.docs)
+        result.output = "---\n".join(
+            (f"# Not in your input: rule {k} is counted by {', '.join(extra[k])}. Load it too.\n" if k in extra else "")
+            + done.rule_yaml(k) for k in sorted(done.docs, key=lambda k: k in extra))
+        result.monitors = [{"id": k, "text": done.monitor_json(k)} for k in done.monitors]
         result.dependencies = deps_mod.from_migration(done, source_format)
+        done.rows = [row for row in done.rows if row["id"] not in extra]
         counts = done.summary()
         result.stats = {
             "source_format": source_format, "target_format": "wazuh5", "rules_in": len(done.rows),
-            "rules_out": len(done.docs), "silent": counts["silent"], "conditions": sum(len(r.conditions) for r in rules),
+            "rules_out": len(done.docs) - len(extra), "monitors_out": len(done.monitors), "counted_out": len(extra),
+            "silent": counts["silent"], "conditions": sum(len(r.conditions) for r in rules),
             "unmapped_fields": [], "elapsed_ms": round((time.time() - started) * 1000, 1),
         }
         return result
@@ -390,6 +411,9 @@ class Workspace:
                     files.extend(
                         os.path.join(root, name) for name in sorted(names) if name.lower().endswith(RULE_EXTENSIONS)
                     )
+            elif path.lower().endswith(ARCHIVES) and os.path.isfile(path):
+                with open(path, "rb") as handle:
+                    self.load_archive(handle.read())
             elif os.path.exists(path):
                 files.append(path)
             else:
@@ -424,7 +448,8 @@ class Workspace:
                 rule.source_name = name
         self.rules.extend(rules)
         self.warnings.extend(warnings)
-        self.errors.extend(errors)
+        # With 200 files loaded, an error that names none of them cannot be acted on.
+        self.errors.extend(e if name in e else f"{name}: {e}" for e in errors)
         self.sources.append({"name": name, "format": source_format, "rules": len(rules),
                              "errors": len(errors), "warnings": len(warnings)})
 

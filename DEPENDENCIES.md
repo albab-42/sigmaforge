@@ -276,6 +276,11 @@ with one of the reasons in the first table below.
 **`W5-SILENT`** — the rule never alerts in Wazuh 4 (level 0 or `noalert`), so it
 is not written as a rule. Its conditions are carried into the rules under it.
 
+**`W5-MONITOR`** — the rule counts events, so it was written as a monitor for
+the alerting plugin instead of a rule. The notes `MONITOR-BASE`, `MONITOR-ACTION`,
+`MONITOR-WINDOW`, `MONITOR-PARTIAL` and `MONITOR-CHILDREN` say what it counts,
+where its alerts appear and how it differs from Wazuh 4.
+
 **`ROUTE-CONFIRM`** — `logsource.product` was set to the integration that should
 own the rule. It must equal the integration's title in your deployment exactly,
 or the rule is stored where no detector reads it.
@@ -290,7 +295,7 @@ or the rule is stored where no detector reads it.
 | `CHANNEL-UNMAPPED` | The Windows channel it names has no confirmed counterpart in `event.dataset`. |
 | `CONDITION-LIST` | A Sigma rule with several `condition` entries. Split it into one rule each. |
 | `CONDITION-SYNTAX` | The Sigma `condition` could not be parsed. The note quotes the place. |
-| `CORRELATION` | The rule counts events or follows a sequence (`frequency`, `if_matched_sid`). A Wazuh 5 rule sees one event at a time. |
+| `CORRELATION` | The rule counts events or follows a sequence (`frequency`, `if_matched_sid`). A Wazuh 5 rule sees one event at a time, and the note says why no alerting monitor could be written either. |
 | `DUP-FIELD` | Two OR-lists on one field inside a list selection. Write them as two selections. |
 | `EA-QUERY-UNSUPPORTED` | The ElastAlert query is more than a flat AND of simple terms. |
 | `EXCEPTION-UNFOLDED` | A child rule takes events away from this one in Wazuh 4 and cannot be written as a filter. Without it the rule would alert too often. |

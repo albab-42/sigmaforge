@@ -11,6 +11,7 @@ Every rule that can alert falls in exactly one class, by the first thing that
 blocks it:
 
   converted   a Wazuh 5 rule was written
+  monitor     a counting rule, written as a monitor for the alerting plugin (monitors.py)
   todo        5.0.0 decodes the source, but a field or route is not mapped here yet
   gap         Wazuh 5.0.0 has no way to express it
   defect      the 4.x rule itself cannot fire or does not compile
@@ -33,11 +34,13 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import yaml
 
-from . import __version__, w5
+from . import __version__, monitors, w5
+from . import yamlio
 from .models import Rule
 
-CLASSES = ("converted", "todo", "gap", "defect")
+CLASSES = ("converted", "monitor", "todo", "gap", "defect")
 TARGET_VERSION = "5.0.0"
+MONITOR_LIMIT = 10       # plugins.alerting.monitor.max_monitors, read from a 5.0.0 server
 DETECTOR_LIMIT = 50      # plugins.security_analytics.max_rules_per_detector, the 5.0.0 default
 
 # Stock 4.x file -> the 5.0.0 integration that decodes the source. A source that
@@ -71,8 +74,8 @@ REASONS: Dict[str, Tuple[str, str, str, str]] = {
     "correlation": ("gap", "Counts or sequences",
                     "The rule fires on the Nth event in a time window, or after another rule. Wazuh 5 rules judge "
                     "one event at a time.",
-                    "Rebuild it as an alerting monitor over the findings. The base rule alone would alert on "
-                    "every single event."),
+                    "Rebuild it by hand as an alerting monitor over the findings. The rule it counts, on its own, would "
+                    "alert on every single event."),
     "provider": ("gap", "Needs the Windows provider name",
                  "5.0.0 does not store the event provider. Outside the Security channel one event ID means "
                  "different things under different providers.",
@@ -155,6 +158,7 @@ def classify(result: w5.Compiled, rule: Optional[Rule], file: str) -> Tuple[str,
 class Migration:
     rows: List[Dict[str, Any]] = field(default_factory=list)
     docs: Dict[str, Dict[str, Any]] = field(default_factory=dict)     # key -> Wazuh 5 rule
+    monitors: Dict[str, Dict[str, Any]] = field(default_factory=dict)  # key -> alerting monitor
     read_errors: List[str] = field(default_factory=list)
     options: Dict[str, str] = field(default_factory=dict)
 
@@ -186,6 +190,7 @@ class Migration:
             "share": round(100 * counts["converted"] / can_alert, 1) if can_alert else 0.0,
             "share_expressible": round(100 * counts["converted"] / expressible, 1) if expressible else 0.0,
             "confirm": sum(1 for r in self.rows if r["status"] == "converted" and r["confirm"]),
+            "monitors": counts["monitor"], "monitor_limit": MONITOR_LIMIT,
             "reasons": [{"key": k, "class": REASONS[k][0], "label": REASONS[k][1], "what": REASONS[k][2],
                          "todo": REASONS[k][3], "rules": n} for k, n in reasons.most_common()],
             "enable": [{"integration": k, "rules": n} for k, n in need.most_common()],
@@ -199,6 +204,10 @@ class Migration:
         doc = self.docs.get(key)
         return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, width=120) if doc else ""
 
+    def monitor_json(self, key: str) -> str:
+        body = self.monitors.get(key)
+        return json.dumps(body, indent=2, ensure_ascii=False) + "\n" if body else ""
+
     # -- what is written to disk -------------------------------------------
     def report_markdown(self, weighed: Optional[Dict[str, Any]] = None) -> str:
         s, c = self.summary(), self.summary()["counts"]
@@ -206,7 +215,7 @@ class Migration:
                f"**{c['converted']} of the {s['can_alert']} rules that can alert convert ({s['share']}%).** "
                f"Of the rules {TARGET_VERSION} is able to express, that is {s['share_expressible']}%.\n\n",
                "| | Rules |\n|---|---|\n",
-               f"| Converted | {c['converted']} |\n| Not mapped yet | {c['todo']} |\n"
+               f"| Converted | {c['converted']} |\n| Becomes an alerting monitor | {c['monitor']} |\n| Not mapped yet | {c['todo']} |\n"
                f"| Wazuh {TARGET_VERSION} cannot express it | {c['gap']} |\n| Broken in Wazuh 4 | {c['defect']} |\n"
                f"| Never alerts in Wazuh 4 (not counted) | {s['silent']} |\n"]
         if self.read_errors:
@@ -234,6 +243,16 @@ class Migration:
             out.append(f"4. Enable these integrations. {TARGET_VERSION} ships them disabled, and until then the "
                        "rules load and never fire.\n\n| Integration | Rules |\n|---|---|\n")
             out += [f"| {e['integration']} | {e['rules']} |\n" for e in s["enable"]]
+        if self.monitors:
+            out.append("\n## Counting rules\n\nA Wazuh 5 rule judges one event, so rules that count were written as "
+                       "monitors for the alerting plugin, in `monitors/`. Create each with "
+                       "`POST /_plugins/_alerting/monitors`. A monitor counts the findings of the rules named here, so "
+                       "load those first. It notifies nobody until you add an action.\n\n"
+                       + (f"Wazuh {TARGET_VERSION} allows {MONITOR_LIMIT} monitors and refuses the rest. Raise "
+                          "`plugins.alerting.monitor.max_monitors` first.\n\n" if len(self.monitors) > MONITOR_LIMIT else "") +
+                       "| Rule | What it does |\n|---|---|\n")
+            out += [f"| {r['id']} {_cell(r['title'])} | {_cell(r['detail'])} |\n" for r in self.rows
+                    if r["status"] == "monitor"]
         out.append("\n## Why rules did not convert\n\n| Reason | Rules | What to do |\n|---|---|---|\n")
         out += [f"| {r['label']} | {r['rules']} | {r['todo']} |\n" for r in s["reasons"]]
         out.append("\n## Every rule\n\nThe full list, with the reason for each, is in `coverage.csv`.\n")
@@ -260,6 +279,8 @@ class Migration:
             n = used[name.lower()] = used.get(name.lower(), 0) + 1
             yield f"rules/{name}{'' if n == 1 else f'_{n}'}.yml", self.rule_yaml(key)
             payload.append({"integration": f"<{doc['logsource']['product']}-integration-uuid>", "resource": doc})
+        for key, body in self.monitors.items():
+            yield f"monitors/{''.join(c if c.isalnum() or c in '-_' else '_' for c in key)}.json", self.monitor_json(key)
         yield "content-manager-payloads.json", json.dumps(payload, indent=1, ensure_ascii=False)
         yield "coverage.csv", self.coverage_csv()
         yield "REPORT.md", self.report_markdown(weighed)
@@ -267,6 +288,7 @@ class Migration:
     def write(self, out_dir: str, weighed: Optional[Dict[str, Any]] = None) -> None:
         os.makedirs(os.path.join(out_dir, "rules"), exist_ok=True)
         for name, text in self.files(weighed):
+            os.makedirs(os.path.dirname(os.path.join(out_dir, *name.split("/"))), exist_ok=True)
             with open(os.path.join(out_dir, *name.split("/")), "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(text)
 
@@ -291,7 +313,7 @@ def _plain(value: Any) -> Any:
 
 
 def sigma_documents(text: str) -> List[Dict[str, Any]]:
-    return [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
+    return [d for d in yamlio.load_all(text) if isinstance(d, dict)]
 
 
 def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[str, Any]]] = (),
@@ -342,8 +364,67 @@ def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[s
         out.docs.pop(key, None)
         if status == "converted":
             out.docs[key] = res.doc
+    _add_monitors(out, rows, folded, converter, target, child_alerts)
     out.rows = list(rows.values())
     return out
+
+
+def _groups(rules: Sequence[Rule]) -> Dict[str, List[str]]:
+    by_group: Dict[str, List[str]] = {}
+    for r in rules:
+        for g in dict.fromkeys(r.groups or []):
+            by_group.setdefault(g, []).append(str(r.id))
+    return by_group
+
+
+def _add_monitors(out: Migration, rows: Dict[str, Dict[str, Any]], folded: Sequence[Rule], converter: Any,
+                  target: w5.W5Target, child_alerts: str) -> None:
+    by_id = {str(r.id): r for r in folded}
+    by_group = _groups(list(by_id.values()))
+    kids: Dict[str, List[str]] = {}
+    for r in by_id.values():
+        for p in str(r.parent_sid or "").replace(",", " ").split():
+            kids.setdefault(p, []).append(str(r.id))
+
+    def below(rule_id: str) -> List[str]:
+        if child_alerts == "deepest":
+            return []                   # there the parent is written to stay quiet
+        return [k for k in kids.get(rule_id, []) if status(k) == "converted"]
+
+    def status(rule_id: str) -> str:
+        return rows[rule_id]["status"] if rule_id in rows else "missing"
+
+    for key, row in rows.items():
+        rule = by_id.get(key)
+        if row["reason_key"] != "correlation" or row["format"] != "wazuh-xml" or not monitors.counting(rule):
+            continue
+        try:
+            made = monitors.build(rule, target, lambda g: by_group.get(g, []), status,
+                                  lambda i: by_id[i].logsource or {}, below)
+        except monitors.NoMonitor as why:
+            row["detail"] = f"An alerting monitor could do the counting, but {why}"
+            continue
+        out.monitors[key] = made.body
+        row.update(status="monitor", reason_key="", reason="", detail=made.summary, counts=made.counts,
+                   notes=made.notes, problems=[], confirm=False, integration="")
+
+
+def counted_rules(rules: Sequence[Rule], scope: Sequence[Rule], stock: Any) -> List[Rule]:
+    """The rules that counting rules in `rules` count and that are not among them: from the loaded ruleset, else
+    from the stock rules."""
+    own = {str(r.id) for r in rules}
+    loaded = {str(r.id): r for r in scope if r.id and r.origin not in ("sigma", "elastalert2", "wazuh5")}
+    by_group = _groups([*loaded.values(), *rules])
+    found: Dict[str, Rule] = {}
+    for r in rules:
+        if not monitors.counting(r):
+            continue
+        ids = monitors.base_ids(r, lambda g: by_group.get(g) or [str(s.id) for s in stock.in_group(g)])
+        for i in ids:
+            rule = loaded.get(i) or (stock.get(i) if i not in own else None)
+            if rule is not None and i not in own:
+                found[i] = rule
+    return list(found.values())
 
 
 def context_for(rules: Sequence[Rule], scope: Sequence[Rule]) -> List[Rule]:

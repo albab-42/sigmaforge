@@ -84,6 +84,7 @@ export function highlight(text) {
 /* ------------------------------------------------------- what things are called */
 export const STATUS = {
   converted: { word: "Converts", long: "convert" },
+  monitor: { word: "Becomes a monitor", long: "become a monitor" },
   todo: { word: "Not mapped yet", long: "not mapped yet" },
   gap: { word: "Not possible", long: "not possible in Wazuh 5.0.0" },
   defect: { word: "Broken in Wazuh 4", long: "broken in Wazuh 4" },

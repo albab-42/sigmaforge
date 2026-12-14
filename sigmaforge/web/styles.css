@@ -1,8 +1,8 @@
 /* SigmaForge. No webfonts, no CDN, no request leaves the machine: this has to run on an
    isolated SOC network.
 
-   Four colours carry meaning and are used for nothing else: what happens to a rule in
-   Wazuh 5. Converted, not mapped yet, not possible, broken. They always sit beside a
+   Five colours carry meaning and are used for nothing else: what happens to a rule in
+   Wazuh 5. Converted, turned into a monitor, not mapped yet, not possible, broken. They always sit beside a
    word, never alone. Grey for "not possible" is deliberate: there is nothing to do. */
 
 :root {
@@ -19,6 +19,7 @@
   --accent-soft: #e2f1ee;
   --converted: #00897b;
   --on-converted: #ffffff;
+  --monitor: #4a6fd0;
   --todo: #e0a021;
   --gap: #8593a0;
   --defect: #cf4a45;
@@ -36,7 +37,7 @@
     color-scheme: dark;
     --bg: #0f1416; --surface: #171d20; --sunk: #12181a; --line: #2a3437; --line-strong: #45535a;
     --text: #e5ebea; --text-2: #9dabaa; --accent: #4fc3b1; --accent-ink: #06201c; --accent-soft: #15302d;
-    --converted: #1fa893; --on-converted: #06201c; --todo: #c98a12; --gap: #8996a3; --defect: #d9504a; --l1: #1757ac; --l2: #257de0; --l3: #6aabf1; --l4: #cce3fd;
+    --converted: #1fa893; --on-converted: #06201c; --monitor: #6c8fe8; --todo: #c98a12; --gap: #8996a3; --defect: #d9504a; --l1: #1757ac; --l2: #257de0; --l3: #6aabf1; --l4: #cce3fd;
     --error-text: #f2928d; --warn-text: #e3b565; --error-soft: #331c1c; --warn-soft: #2e2614;
     --shadow: 0 12px 32px rgb(0 0 0 / .5);
   }
@@ -45,7 +46,7 @@
   color-scheme: dark;
   --bg: #0f1416; --surface: #171d20; --sunk: #12181a; --line: #2a3437; --line-strong: #45535a;
   --text: #e5ebea; --text-2: #9dabaa; --accent: #4fc3b1; --accent-ink: #06201c; --accent-soft: #15302d;
-  --converted: #1fa893; --on-converted: #06201c; --todo: #c98a12; --gap: #8996a3; --defect: #d9504a; --l1: #1757ac; --l2: #257de0; --l3: #6aabf1; --l4: #cce3fd;
+  --converted: #1fa893; --on-converted: #06201c; --monitor: #6c8fe8; --todo: #c98a12; --gap: #8996a3; --defect: #d9504a; --l1: #1757ac; --l2: #257de0; --l3: #6aabf1; --l4: #cce3fd;
   --error-text: #f2928d; --warn-text: #e3b565; --error-soft: #331c1c; --warn-soft: #2e2614;
   --shadow: 0 12px 32px rgb(0 0 0 / .5);
 }
@@ -159,7 +160,7 @@ select { padding-right: 6px; max-width: 100%; }
   font-size: 13px; font-weight: 600; white-space: nowrap; color: #16201e;
 }
 .seg button.slim { padding: 0; }
-.fill-converted { background: var(--converted); } .fill-todo { background: var(--todo); }
+.fill-converted { background: var(--converted); } .fill-monitor { background: var(--monitor); } .fill-todo { background: var(--todo); }
 .fill-gap { background: var(--gap); } .fill-defect { background: var(--defect); }
 .fill-silent, .fill-unknown, .fill-external { background: var(--line-strong); }
 .seg .fill-converted { color: var(--on-converted); }
@@ -290,7 +291,7 @@ pre.block { padding: 12px 14px; background: var(--sunk); border: 1px solid var(-
 #tree.focus .node:not(.near) { opacity: .28; } #tree.focus .edge:not(.near) { opacity: .15; }
 #tree.focus .edge.near { stroke: var(--accent); stroke-width: 1.8; }
 #tree text { font: 12px var(--ui); fill: var(--text); } #tree text.id { font: 600 12px var(--mono); } #tree text.meta { font-size: 11px; fill: var(--text-2); }
-.tone-converted { fill: var(--converted); } .tone-todo { fill: var(--todo); } .tone-gap { fill: var(--gap); }
+.tone-converted { fill: var(--converted); } .tone-monitor { fill: var(--monitor); } .tone-todo { fill: var(--todo); } .tone-gap { fill: var(--gap); }
 .tone-defect { fill: var(--defect); } .tone-silent, .tone-external { fill: var(--line-strong); }
 /* Level is an ordered scale, so it is one hue that deepens, not the four result colours. */
 .tone-l0 { fill: var(--line-strong); } .fill-l0 { background: var(--line-strong); }
@@ -325,3 +326,12 @@ dialog .drop { background: var(--sunk); }
   @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
 }
 @media print { #rail, .actions, #drawer, .table-tools .field { display: none; } body { display: block; } }
+
+/* The result box when there is nothing to show, and its two faces when there are rules and monitors. */
+.no-result { padding: 20px; max-width: 64ch; display: grid; gap: 10px; align-content: start; justify-items: start; overflow: auto; }
+.no-result b { font-size: 16px; }
+.tabs { display: inline-flex; gap: 4px; }
+.tabs button { border: 0; border-radius: 5px; padding: 3px 10px; background: none; color: var(--text-2); cursor: pointer; font-weight: 600; }
+.tabs button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+body.dropping #stage { outline: 3px dashed var(--accent); outline-offset: -8px; }
+#rows td:first-child { white-space: nowrap; }

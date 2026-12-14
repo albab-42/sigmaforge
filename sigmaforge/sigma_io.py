@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Tuple
 
 import yaml
 
+from . import yamlio
 from .collapse import collapse
 from .condition import (
     And,
@@ -54,7 +55,7 @@ SET_MODIFIERS = {"all", "windash", "base64", "base64offset", "utf16", "utf16le",
 
 
 def split_documents(text: str) -> List[dict]:
-    docs = [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
+    docs = [d for d in yamlio.load_all(text) if isinstance(d, dict)]
     return docs
 
 

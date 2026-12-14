@@ -5,7 +5,7 @@ import { loadPanel } from "./load.js";
 
 const body = $("#migrate-body");
 const PAGE = 100;
-const CLASSES = ["converted", "todo", "gap", "defect"];
+const CLASSES = ["converted", "monitor", "todo", "gap", "defect"];
 const view = { q: "", status: "", reason: "", confirm: false, sort: "", down: false, shown: PAGE, open: "" };
 let data = null;
 let weights = null;          // { counts: Map(id -> alerts), name }
@@ -44,6 +44,7 @@ function draw() {
         <p class="say">${num(s.counts.converted)} of the ${num(s.can_alert)} rules that can alert convert to Wazuh 5.
           <small>Leaving out what Wazuh ${esc(s.target)} cannot express, it is
           ${percent(s.counts.converted, s.counts.converted + s.counts.todo)}.
+          ${s.monitors ? `Another ${plural(s.monitors, "rule")} that ${s.monitors === 1 ? "counts events becomes an alerting monitor" : "count events become alerting monitors"}.` : ""}
           ${s.silent ? `${plural(s.silent, "rule")} never alert in Wazuh 4 and are not counted.` : ""}</small></p>
       </div>
       <div class="bar-title">By rule</div>
@@ -102,7 +103,7 @@ function weighed() {
 
 function tally() {
   const known = new Map(data.rows.map((r) => [r.id, r.status]));
-  const out = { converted: 0, todo: 0, gap: 0, defect: 0, unknown: 0, total: 0 };
+  const out = { converted: 0, monitor: 0, todo: 0, gap: 0, defect: 0, unknown: 0, total: 0 };
   weights.counts.forEach((n, id) => {
     const status = known.get(id);
     out[CLASSES.includes(status) ? status : "unknown"] += n;
@@ -141,6 +142,13 @@ function firstSteps(s) {
       `Wazuh ${esc(s.target)} ships ${s.enable.length === 1 ? "this integration" : "these integrations"} switched off.
        Until then ${plural(n, "rule")} will load and never fire.`]);
   }
+  if (s.monitors) {
+    steps.push([`Create ${plural(s.monitors, "monitor")} after the rules`,
+      `They are in the <code>monitors</code> folder of the download and count the findings of the rules they name.
+       ${s.monitors > s.monitor_limit ? `Wazuh ${esc(s.target)} allows ${num(s.monitor_limit)} until you raise
+       <code>plugins.alerting.monitor.max_monitors</code>.` : ""}
+       <button class="link" type="button" id="show-monitors">Show them</button>`]);
+  }
   if (s.confirm) {
     steps.push([`Review ${plural(s.confirm, "rule")}`,
       `Each rests on an assumption you can confirm, shown in its details.
@@ -163,6 +171,7 @@ function bind() {
   $("#row-status").addEventListener("change", (e) => filter({ status: e.target.value, reason: "", confirm: false }));
   $("#row-reason").addEventListener("change", (e) => filter({ reason: e.target.value, status: "", confirm: false }));
   if ($("#show-confirm")) $("#show-confirm").addEventListener("click", () => filter({ confirm: true, status: "", reason: "" }, true));
+  if ($("#show-monitors")) $("#show-monitors").addEventListener("click", () => filter({ status: "monitor", confirm: false, reason: "" }, true));
   if ($("#pick-alerts")) $("#pick-alerts").addEventListener("click", () => {
     const input = $("#alerts-file");
     input.value = "";
@@ -219,7 +228,7 @@ function rows() {
     <tbody>${list.slice(0, view.shown).map((r) => `<tr data-key="${esc(r.key)}" class="${r.key === view.open ? "on" : ""}">
       <td><button class="rowlink" type="button">${esc(r.id)}</button></td><td class="num">${esc(r.level)}</td>
       <td class="title">${esc(r.title)}</td><td>${statusTag(r.status)}</td>
-      <td class="why">${r.status === "converted" ? `${esc(r.integration)}${r.confirm ? ", to review" : ""}` : esc(r.reason)}</td>
+      <td class="why">${r.status === "converted" ? `${esc(r.integration)}${r.confirm ? ", to review" : ""}` : esc(r.status === "monitor" ? r.detail : r.reason)}</td>
       ${weights ? `<td class="num">${num(weights.counts.get(r.id))}</td>` : ""}</tr>`).join("")}</tbody></table>
     <div class="more"><span>${view.confirm ? "To review: " : ""}${num(Math.min(view.shown, list.length))} of ${plural(list.length, "rule")}</span>
       ${list.length > view.shown ? `<button class="link" type="button" id="more">Show ${num(Math.min(PAGE, list.length - view.shown))} more</button>` : ""}
@@ -255,17 +264,21 @@ export async function openRule(key) {
       ${drawerHead(r.title, `Rule ${esc(r.id)}, level ${esc(r.level)}${r.file ? `, ${esc(r.file)}` : ""}`)}
       <section>${statusTag(r.status)}
         ${r.status === "converted" ? `<p>Goes to the <code>${esc(r.integration)}</code> integration.</p>`
+        : r.status === "monitor" ? `<p>${esc(r.detail)} A Wazuh 5 rule judges one event, so this is a monitor for the alerting plugin.</p>
+          <p class="muted">Create it with <code>POST /_plugins/_alerting/monitors</code>.</p>`
         : r.status === "silent" ? `<p>${esc(r.detail)}</p>`
-        : `<p>${esc(r.what)}</p><p class="muted">${esc(r.detail)}</p><p><b>What to do:</b> ${esc(r.todo)}</p>`}</section>
-      ${confirm.length && r.status === "converted" ? `<section><h3>Confirm</h3><ul class="notes">${confirm.map((n) => `<li>${esc(n.message)}</li>`).join("")}</ul></section>` : ""}
+        : `<p>${esc(r.what)}</p><p class="muted">${esc(r.detail)}</p>${/then convert again/.test(r.detail) ? "" : `<p><b>What to do:</b> ${esc(r.todo)}</p>`}`}</section>
+      ${confirm.length && ["converted", "monitor"].includes(r.status) ? `<section><h3>Confirm</h3><ul class="notes">${confirm.map((n) => `<li>${esc(n.message)}</li>`).join("")}</ul></section>` : ""}
       ${r.yaml ? `<section><h3>Wazuh 5 rule<span class="push"></span><button class="link" type="button" data-copy="yaml">Copy</button></h3>
         <pre class="code block" tabindex="0">${highlight(r.yaml)}</pre></section>` : ""}
+      ${r.monitor ? `<section><h3>Alerting monitor<span class="push"></span><button class="link" type="button" data-copy="monitor">Copy</button></h3>
+        <pre class="code block" tabindex="0">${highlight(r.monitor)}</pre></section>` : ""}
       ${r.source ? `<section><h3>Wazuh 4 rule</h3><pre class="code block" tabindex="0">${highlight(r.source)}</pre></section>` : ""}
-      ${done.length && r.status === "converted" ? `<section><h3>Changed in translation</h3><ul class="notes">${done.map((n) => `<li class="info">${esc(n.message)}</li>`).join("")}</ul></section>` : ""}
+      ${done.length && ["converted", "monitor"].includes(r.status) ? `<section><h3>Changed in translation</h3><ul class="notes">${done.map((n) => `<li class="info">${esc(n.message)}</li>`).join("")}</ul></section>` : ""}
       ${r.format === "wazuh-xml" ? `<section><a class="btn small" href="#explore/${encodeURIComponent(r.id)}">Show what depends on it</a></section>` : ""}`,
     { closed: () => mark("") });
     const copy = $("[data-copy]", el);
-    if (copy) copy.addEventListener("click", () => copyText(r.yaml, "Rule"));
+    if (copy) copy.addEventListener("click", () => copyText(r[copy.dataset.copy], copy.dataset.copy === "monitor" ? "Monitor" : "Rule"));
     mark(key);
   } catch (error) { toast(error.message, true); }
 }

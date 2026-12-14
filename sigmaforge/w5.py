@@ -1795,7 +1795,7 @@ class Compiler:
                 raise Block(*rule.raw["rewrite_block"])
             anchors = self.t.decoder_anchors.get(str((rule.logsource or {}).get("decoder") or "")) \
                 if source_format == "wazuh-xml" else None
-            if not rule.conditions and not anchors:
+            if not rule.conditions and not anchors and not (rule.raw or {}).get("parent_alternatives"):
                 raise Block("NO-CONDITIONS", "no field conditions after parent folding")
             os_regex = set((rule.raw or {}).get("os_regex_fields") or [])
             wazuh4 = source_format in ("wazuh-xml", "elastalert2")

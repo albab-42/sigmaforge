@@ -881,10 +881,14 @@ def from_migration(migration: Any, source_format: str) -> DependencyReport:
             add("W5-SILENT", "applied", "info", "never alerts in Wazuh 4, so no rule was written; its conditions "
                 "were folded into the rules that depend on it", "", rule)
             continue
-        if row["status"] != "converted":
+        if row["status"] == "monitor":
+            add("W5-MONITOR", "applied", "info", f"rule {rule} was written as an alerting monitor, because it counts. "
+                + row["detail"], "", rule)
+        elif row["status"] != "converted":
             _, label, what, todo = REASONS[row["reason_key"]]
             add((row["problems"][0].split(":")[0] if row["problems"] else "W5-BLOCKED"), "manual", "blocker",
-                f"not written: {label[0].lower() + label[1:]}. {what}", f"{row['detail']}. {todo}", rule)
+                f"not written: {label[0].lower() + label[1:]}. {what}", f"{row['detail']}."
+                + ("" if "then convert again" in row["detail"] else f" {todo}"), rule)
             continue
         for note in row["notes"]:
             if note["code"] == "ROUTE-CONFIRM":
