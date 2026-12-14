@@ -2,27 +2,47 @@
 
 from __future__ import annotations
 
+import io
 import os
+import posixpath
+import tarfile
 import time
+import zipfile
+from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import yaml
 
 from . import dependencies as deps_mod
-from . import elastalert, inherit, logsources, sigma_io, stock, wazuh5_yaml, wazuh_xml
+from . import elastalert, inherit, logsources, migrate, sigma_io, stock, w5, wazuh5_yaml, wazuh_xml
 from .fieldmap import FieldMapper
 from .graph import DEFAULT_DOMAINS, build_graph, descendants
 from .lint import lint
 from .logtest import LogtestRunner
 from .models import ConversionResult, Rule
 
-FORMATS = ("sigma", "wazuh-xml", "wazuh5-yaml", "elastalert2")
+# "wazuh5" writes the rules Wazuh 5.0.0 loads (w5.py). "wazuh5-yaml" is the engine asset
+# of the 5.0.0 betas, which the release does not accept; it is kept for old files only.
+FORMATS = ("sigma", "wazuh-xml", "wazuh5", "wazuh5-yaml", "elastalert2")
+LEGACY_FORMATS = {"wazuh5-yaml": "the Wazuh 5 beta asset format, which 5.0.0 does not load; use wazuh5"}
 RULE_EXTENSIONS = (".yml", ".yaml", ".xml")
 
 
+# The repo root (the folder holding config/). Relative config paths resolve
+# against it, not the process's working directory: a tool run from another
+# folder used to load an empty stock index and no log-source map, and silently
+# produced different rules (precision batch 360 regeneration).
+PACKAGE_HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def default_home() -> str:
+    return os.environ.get("SIGMAFORGE_HOME") or PACKAGE_HOME
+
+
 def default_settings_path() -> str:
-    return os.environ.get("SIGMAFORGE_SETTINGS", "config/settings.yml")
+    return os.environ.get("SIGMAFORGE_SETTINGS") or os.path.join(default_home(), "config", "settings.yml")
 
 
 def load_settings(path: Optional[str] = None) -> Dict[str, Any]:
@@ -76,8 +96,8 @@ def detect_format(text: str, filename: str = "") -> str:
 
 
 class Converter:
-    def __init__(self, settings: Optional[Dict[str, Any]] = None, base_dir: str = "."):
-        self.base_dir = base_dir
+    def __init__(self, settings: Optional[Dict[str, Any]] = None, base_dir: Optional[str] = None):
+        self.base_dir = base_dir or default_home()
         # Merge over the defaults rather than replacing them: a caller that
         # only wants to flip one switch should not have to restate every path.
         merged = load_settings()
@@ -90,8 +110,15 @@ class Converter:
         self.wazuh5_fields = deps_mod.load_wazuh5_fields(self._path(self.settings.get("wazuh5_fields", "")))
         self.logsources = logsources.LogsourceIndex.load(
             self._path(self.settings.get("logsources", "config/logsources.yml")))
+        self._w5_target: Optional[w5.W5Target] = None
         self.stock = (stock.StockIndex.load(self._path(self.settings.get("stock_rules", "")))
                       if self.settings.get("use_stock_rules", True) else stock.StockIndex({}))
+
+    @property
+    def w5_target(self) -> w5.W5Target:
+        if self._w5_target is None:
+            self._w5_target = w5.W5Target(self.base_dir)
+        return self._w5_target
 
     def _path(self, relative: str) -> str:
         return relative if os.path.isabs(relative) else os.path.join(self.base_dir, relative)
@@ -153,6 +180,9 @@ class Converter:
         if source_format == target_format:
             return ConversionResult(errors=[f"source and target are both '{source_format}'"])
 
+        if target_format == "wazuh5":
+            return self._to_wazuh5(text, source_format, source_name, scope, started)
+
         rules, warnings, errors = self.read(text, source_format, source_name)
         result = ConversionResult(rules=rules, warnings=list(warnings), errors=list(errors))
         if errors and not rules:
@@ -169,11 +199,11 @@ class Converter:
             # would look ambiguous -- `syslog` alone matches hundreds.
             combined = list(scope or [])
             if len(self.stock):
-                known = {str(r.id) for r in rules if r.id} | {str(r.id) for r in combined if r.id}
-                referenced = [r.parent_sid for r in rules
-                              if r.parent_sid and str(r.parent_sid) not in known]
-                from_stock = self.stock.resolution_scope(referenced)
-                combined += [r for r in from_stock if str(r.id) not in known]
+                in_scope = {str(r.id) for r in combined if r.id}
+                from_stock = self.stock.scope_for(list(rules) + combined)
+                # Input ids stay in: fold_parents lets the input win, but needs the
+                # stock original of an overwrite="yes" rule for its if_sid/if_group.
+                combined += [r for r in from_stock if str(r.id) not in in_scope]
             fold = inherit.fold_parents(rules, scope=combined or None)
             rules = fold.rules
 
@@ -203,6 +233,8 @@ class Converter:
             return result
         result.output = output
         result.rules = rules
+        if target_format in LEGACY_FORMATS:
+            result.warnings.append(f"{target_format} is {LEGACY_FORMATS[target_format]}")
         result.warnings.extend(write_warnings)
         result.dependencies = deps_mod.analyse(
             rules,
@@ -232,6 +264,79 @@ class Converter:
         }
         return result
 
+    def _to_wazuh5(self, text: str, source_format: str, source_name: str,
+                   scope: Optional[List[Rule]], started: float) -> ConversionResult:
+        """Rules for Wazuh 5.0.0. Parents are always resolved: a rule written without them is wrong."""
+        if source_format == "wazuh5-yaml":
+            return ConversionResult(errors=["a Wazuh 5 beta asset cannot be turned into a 5.0.0 rule; "
+                                            "convert the original Wazuh 4, Sigma or ElastAlert2 rule"])
+        rules, warnings, errors = self.read(text, source_format, source_name)
+        if not rules:
+            return ConversionResult(warnings=warnings, errors=errors or ["no rules found in the input"])
+        sigma = ([(source_name or "input", d) for d in migrate.sigma_documents(text)]
+                 if source_format == "sigma" else [])
+        context = migrate.context_for(rules, scope or []) if source_format == "wazuh-xml" else []
+        done = migrate.run(self, context + rules, sigma, target=self.w5_target,
+                           only={str(r.id) for r in rules} if source_format == "wazuh-xml" else None)
+        result = ConversionResult(rules=rules, warnings=list(warnings), errors=list(errors))
+        result.output = "---\n".join(done.rule_yaml(k) for k in done.docs)
+        result.dependencies = deps_mod.from_migration(done, source_format)
+        counts = done.summary()
+        result.stats = {
+            "source_format": source_format, "target_format": "wazuh5", "rules_in": len(done.rows),
+            "rules_out": len(done.docs), "silent": counts["silent"], "conditions": sum(len(r.conditions) for r in rules),
+            "unmapped_fields": [], "elapsed_ms": round((time.time() - started) * 1000, 1),
+        }
+        return result
+
+
+# --------------------------------------------------------------------------
+
+MAX_ARCHIVE_BYTES = 200 * 1024 * 1024     # unpacked
+MAX_ARCHIVE_FILES = 20000
+
+
+def archive_members(data: bytes) -> List[Tuple[str, str]]:
+    """(path, text) of the rule files in a .zip or .tar.gz. Nothing is written to disk, so a
+    hostile path in the archive has nowhere to go; the size limits stop a decompression bomb."""
+    found: List[Tuple[str, str]] = []
+    total = 0
+
+    def keep(name: str, size: int) -> bool:
+        nonlocal total
+        if not name.lower().endswith(RULE_EXTENSIONS) or posixpath.basename(name).startswith("._"):
+            return False
+        total += size
+        if total > MAX_ARCHIVE_BYTES or len(found) >= MAX_ARCHIVE_FILES:
+            raise ValueError("the archive is too large to load")
+        return True
+
+    if zipfile.is_zipfile(io.BytesIO(data)):
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for info in archive.infolist():
+                if not info.is_dir() and keep(info.filename, info.file_size):
+                    with archive.open(info) as handle:
+                        found.append((info.filename, handle.read(info.file_size + 1).decode("utf-8", "replace")))
+    else:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
+                for member in archive:
+                    if member.isfile() and keep(member.name, member.size):
+                        found.append((member.name, archive.extractfile(member).read().decode("utf-8", "replace")))
+        except (tarfile.TarError, EOFError, OSError) as exc:
+            raise ValueError(f"not a readable .zip or .tar.gz: {exc}") from exc
+    return found
+
+
+def load_order(path: str) -> Tuple[int, str]:
+    """Wazuh reads ruleset/rules before etc/rules, and the later definition of an id wins."""
+    flat = path.replace("\\", "/")
+    return (1 if "etc/rules/" in flat else 0, flat)
+
+
+def is_decoder_file(path: str, text: str) -> bool:
+    return path.lower().endswith(".xml") and "<decoder" in text and "<rule " not in text
+
 
 # --------------------------------------------------------------------------
 
@@ -246,9 +351,38 @@ class Workspace:
     errors: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     loaded_at: float = 0.0
+    sigma: List[Tuple[str, Dict[str, Any]]] = field(default_factory=list)   # documents as written
+    _cache: Dict[str, Any] = field(default_factory=dict, repr=False)
 
-    def load_paths(self, paths: List[str]) -> None:
-        self.rules, self.sources, self.errors, self.warnings = [], [], [], []
+    def clear(self) -> None:
+        self.rules, self.sources, self.errors, self.warnings, self.sigma = [], [], [], [], []
+        self._cache = {}
+
+    @contextmanager
+    def replacing(self, replace: bool = True) -> Iterator[None]:
+        """Load something new; if it yields no rule at all, keep what was there and raise ValueError."""
+        names = ("rules", "sources", "errors", "warnings", "sigma", "_cache")
+        before = {n: getattr(self, n) for n in names}
+        rules = 0 if replace else len(self.rules)
+        kept = {n: type(v)() if replace else copy(v) for n, v in before.items()}
+        self.__dict__.update(kept)
+        errors = len(self.errors)
+        try:
+            yield
+            if len(self.rules) == rules:
+                raise ValueError((self.errors[errors:] or ["no rules were found there"])[0])
+        except BaseException:
+            self.__dict__.update(before)
+            raise
+
+    def _cached(self, key: str, make: Any) -> Any:
+        if key not in self._cache:
+            self._cache[key] = make()
+        return self._cache[key]
+
+    def load_paths(self, paths: List[str], replace: bool = True) -> None:
+        if replace:
+            self.clear()
         files: List[str] = []
         for path in paths:
             if os.path.isdir(path):
@@ -260,16 +394,30 @@ class Workspace:
                 files.append(path)
             else:
                 self.errors.append(f"{path}: not found")
-        for path in files:
+        for path in sorted(files, key=load_order):
             with open(path, "r", encoding="utf-8", errors="replace") as handle:
                 text = handle.read()
-            self.load_text(text, os.path.basename(path))
-        self.loaded_at = time.time()
+            if not is_decoder_file(path, text):
+                self.load_text(text, os.path.basename(path))
+
+    def load_archive(self, data: bytes) -> None:
+        members = [(n, t) for n, t in archive_members(data) if not is_decoder_file(n, t)]
+        if not members:
+            self.errors.append("the archive holds no rule files (.xml, .yml, .yaml)")
+        for name, text in sorted(members, key=lambda m: load_order(m[0])):
+            self.load_text(text, posixpath.basename(name))
 
     def load_text(self, text: str, name: str, source_format: str = "auto") -> None:
         if source_format == "auto":
             source_format = detect_format(text, name)
-        rules, warnings, errors = self.converter.read(text, source_format, name)
+        self._cache = {}
+        self.loaded_at = time.time()
+        try:
+            rules, warnings, errors = self.converter.read(text, source_format, name)
+            if source_format == "sigma" and rules:
+                self.sigma += [(name, d) for d in migrate.sigma_documents(text)]
+        except Exception as exc:    # one unreadable file must not lose the other 200
+            rules, warnings, errors = [], [], [f"{name}: {exc}"]
         for rule in rules:
             rule.source_name = rule.source_name or name
             if not rule.source_name.endswith((".xml", ".yml", ".yaml")):
@@ -281,9 +429,17 @@ class Workspace:
                              "errors": len(errors), "warnings": len(warnings)})
 
     def graph(self):
-        return build_graph(self.rules, self.converter.domains)
+        return self._cached("graph", lambda: build_graph(self.rules, self.converter.domains))
+
+    def migration(self, child_alerts: str = "both") -> migrate.Migration:
+        return self._cached("migration:" + child_alerts, lambda: migrate.run(
+            self.converter, self.rules, self.sigma, self.errors, target=self.converter.w5_target,
+            child_alerts=child_alerts))
 
     def lint(self):
+        return self._cached("lint", self._lint)
+
+    def _lint(self):
         low, high = self.converter.settings["local_id_range"]
         return lint(
             self.rules,

@@ -14,10 +14,11 @@ Notes that shaped this module:
 
 from __future__ import annotations
 
+import copy
 import ipaddress
 import re
 import xml.etree.ElementTree as ET
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from xml.sax.saxutils import escape
 
 from .models import Correlation, FieldMatch, Rule, level_to_severity
@@ -40,6 +41,7 @@ NATIVE_ELEMENTS = {
     "protocol": "protocol",
     "system_name": "system_name",
     "extra_data": "extra_data",
+    "location": "location",
 }
 
 CONDITION_TAGS = {
@@ -62,6 +64,7 @@ CONDITION_TAGS = {
     "protocol",
     "system_name",
     "extra_data",
+    "location",
     "pcre2",
     "decoded_as",
     "category",
@@ -122,6 +125,10 @@ def build_pattern(match: FieldMatch) -> Tuple[str, List[str]]:
     if len(parts) == 1:
         return inline_flag + parts[0], warnings
     return inline_flag + "(?:" + "|".join(parts) + ")", warnings
+
+
+CRAWLER_NETWORKS = ("66.249.0.0/16", "72.14.0.0/16", "209.85.0.0/16", "65.55.0.0/16",
+                    "207.46.0.0/16", "74.6.0.0/16", "72.30.0.0/16", "67.195.0.0/16")
 
 
 def cidr_to_regex(value: str, warnings: List[str]) -> str:
@@ -311,13 +318,17 @@ def _derive_groups(rule: Rule) -> List[str]:
 # parser rejects the file. Wazuh's own loader is lenient enough not to care,
 # which is why its shipped ruleset contains them
 # (0910-ms-exchange-proxylogon_rules.xml does this).
-_STRAY_ANGLE = re.compile(r"\\([<>])")
+#
+# Wazuh flips an "escaped" state on every backslash (os_xml.c, _ReadElem), so only
+# an odd run escapes the bracket: in `E:\\\\</field>` the tag really closes. Reading
+# that as an escape lost all 82 rules of 0800-sysmon_id_1.xml (F-079).
+_STRAY_ANGLE = re.compile(r"(?<!\\)((?:\\\\)*)\\([<>])")
 
 
 def _sanitize(text: str) -> Tuple[str, int]:
     """Escape regex angle brackets so a real XML parser can read the file."""
     fixed, count = _STRAY_ANGLE.subn(
-        lambda m: "&lt;" if m.group(1) == "<" else "&gt;", text)
+        lambda m: m.group(1) + ("&lt;" if m.group(2) == "<" else "&gt;"), text)
     return fixed, count
 
 
@@ -413,6 +424,35 @@ def _expand_variables(root, variables: Dict[str, str]) -> None:
             element.text = _substitute(element.text, variables)
 
 
+def _join_repeated(rule_el) -> List[Any]:
+    """Wazuh 4 joins a repeated <match>, <regex>, <url>... into ONE pattern.
+
+    analysisd (Rules_OP_ReadRules) appends each occurrence with loadmemory(), and the last
+    one's negate and type apply. Stock rules rely on it: 31103's first <url> ends in `|` and
+    its second carries on the list (F-071). Reading two elements as two tests needs both
+    lists to match, which almost never happens. Addresses are a list, so any may match;
+    <field> stays one test per element.
+    """
+    out: List[Any] = []
+    first: Dict[str, Any] = {}
+    for child in rule_el:
+        tag = child.tag
+        if tag not in ("match", "regex") and tag not in NATIVE_ELEMENTS:
+            out.append(child)
+            continue
+        if tag not in first:
+            joined = copy.copy(child)
+            joined.text = (child.text or "").strip()
+            first[tag] = joined
+            out.append(joined)
+            continue
+        joined = first[tag]
+        joined.text += (" " if tag in ("srcip", "dstip") else "") + (child.text or "").strip()
+        joined.attrib.clear()
+        joined.attrib.update(child.attrib)
+    return out
+
+
 def _split_alternatives(value: str) -> List[str]:
     r"""Split an OS_Match / OS_Regex pattern on unescaped `|`.
 
@@ -438,7 +478,11 @@ def _split_alternatives(value: str) -> List[str]:
             continue
         current.append(char)
     parts.append("".join(current))
-    parts = [p for p in parts if p != ""]
+    # A value continued over several XML lines (`...|^4735$|\n            |^641$`, stock 60113)
+    # leaves whitespace-only alternatives containing a newline. They match only a log line
+    # holding that newline, which a decoded single-line event never has: drop them.
+    # A plain-space alternative (" ") is kept: in osmatch it matches any line with a space.
+    parts = [p for p in parts if p != "" and not ("\n" in p and not p.strip())]
     return parts or [value]
 
 
@@ -483,7 +527,8 @@ def _rule_from_element(rule_el: ET.Element, group_names: List[str], source_name:
     if rule_el.get("noalert") == "1":
         rule.options.append("noalert")
 
-    for child in rule_el:
+    unhandled: Dict[str, str] = {}
+    for child in _join_repeated(rule_el):
         tag = child.tag
         value = (child.text or "").strip()
         negate = child.get("negate") == "yes"
@@ -526,10 +571,20 @@ def _rule_from_element(rule_el: ET.Element, group_names: List[str], source_name:
             # <field> defaults to OS_Regex; type="pcre2" makes it real PCRE2.
             # The distinction decides whether the pattern converts faithfully,
             # so record it rather than assuming one flavour for all of them.
-            if (child.get("type") or "").lower() != "pcre2":
+            ftype = (child.get("type") or "").lower()
+            pcre2 = ftype == "pcre2"
+            if ftype == "osmatch":
+                # type="osmatch": OS_Match semantics (substring, ^/$ anchors, `|` list),
+                # not OS_Regex (D-conformance-04).
+                rule.conditions.append(
+                    FieldMatch(field=name, operator="contains", values=_split_alternatives(value),
+                               negate=negate, source_field=name, flavor="osmatch"))
+                continue
+            if not pcre2:
                 os_regex_fields.append(name)
             rule.conditions.append(
-                FieldMatch(field=name, operator="re", values=[value], negate=negate, source_field=name)
+                FieldMatch(field=name, operator="re", values=[value], negate=negate, source_field=name,
+                           flavor="pcre2" if pcre2 else "osregex")
             )
         elif tag in ("match", "regex"):
             # In OS_Match and OS_Regex an unescaped `|` separates alternative
@@ -537,14 +592,46 @@ def _rule_from_element(rule_el: ET.Element, group_names: List[str], source_name:
             # either one. Reading it as a single literal is the difference
             # between a rule that fires and one that does not.
             values = _split_alternatives(value)
+            pcre2 = (child.get("type") or "").lower() == "pcre2"
+            flavor = "pcre2" if pcre2 else ("osregex" if tag == "regex" else "osmatch")
+            if pcre2:
+                # pcre2 has no `|`-separated alternative list: the whole text is one pattern.
+                values = [value]
             rule.conditions.append(
-                FieldMatch(field="_keyword", operator="re" if tag == "regex" else "contains",
-                           values=values, negate=negate)
+                FieldMatch(field="_keyword", operator="re" if (tag == "regex" or pcre2) else "contains",
+                           values=values, negate=negate, flavor=flavor)
+            )
+        elif tag == "compiled_rule" and value == "is_simple_http_request":
+            # analysisd/compiled_rules/generic_samples.c (4.9.2): the URL exists and holds no '?'.
+            rule.conditions.append(FieldMatch(field="url", operator="contains", values=["?"], negate=True,
+                                              source_field="url", flavor="osmatch"))
+        elif tag == "compiled_rule" and value == "is_valid_crawler":
+            # Same file: the log line starts with one of eight crawler networks. An access-log
+            # line starts with the client address.
+            rule.conditions.append(FieldMatch(field="srcip", operator="cidr", source_field="srcip",
+                                              values=list(CRAWLER_NETWORKS)))
+        elif tag in ("srcip", "dstip"):
+            # Address lists (CIDR allowed), not patterns.
+            rule.conditions.append(
+                FieldMatch(field=tag, operator="equals", values=value.replace(",", " ").split(), negate=negate, source_field=tag)
             )
         elif tag in NATIVE_ELEMENTS:
-            rule.conditions.append(
-                FieldMatch(field=tag, operator="equals", values=[value], negate=negate, source_field=tag)
-            )
+            # Every other first-class element is a *pattern*: OS_Match by
+            # default (case-insensitive substring, ^/$ anchors, `|` between
+            # alternatives), or OS_Regex / pcre2 when type= says so. Reading
+            # `<status>^ERROR</status>` as equality with "^ERROR" makes a rule
+            # that can never fire.
+            kind = (child.get("type") or "osmatch").lower()
+            if kind == "pcre2":
+                rule.conditions.append(FieldMatch(field=tag, operator="re", values=[value], negate=negate,
+                                                  source_field=tag, flavor="pcre2"))
+            elif kind in ("osregex", "os_regex"):
+                rule.conditions.append(FieldMatch(field=tag, operator="re", values=[value], negate=negate,
+                                                  source_field=tag, flavor="osregex"))
+            else:
+                rule.conditions.append(FieldMatch(field=tag, operator="contains",
+                                                  values=_split_alternatives(value), negate=negate,
+                                                  source_field=tag, flavor="osmatch"))
         elif tag == "decoded_as":
             rule.logsource["decoder"] = value
         elif tag == "category":
@@ -554,10 +641,17 @@ def _rule_from_element(rule_el: ET.Element, group_names: List[str], source_name:
                 FieldMatch(field=child.get("field") or "_cdb", operator="contains", values=[value], negate=negate)
             )
             warnings.append(f"rule {rule_id}: <list> CDB lookup has no Sigma equivalent; review after conversion")
+        else:
+            # Never drop a tag silently: <if_fts/>, <time>, <check_diff/> ... narrow the
+            # rule in 4.x, and losing them widens it (precision batch 341: 60119 if_fts).
+            unhandled.setdefault(tag, (child.text or "").strip() or "true")
+            warnings.append(f"rule {rule_id}: <{tag}> is not converted; review after conversion")
 
     if has_correlation:
         rule.correlation = correlation
-    rule.raw = {"xml": ET.tostring(rule_el, encoding="unicode")}
+    rule.raw = {"xml": ET.tostring(rule_el, encoding="unicode"), "wrapper_groups": list(group_names)}
+    if unhandled:
+        rule.raw["unhandled_tags"] = unhandled
     if os_regex_fields:
         rule.raw["os_regex_fields"] = sorted(set(os_regex_fields))
     return rule, warnings

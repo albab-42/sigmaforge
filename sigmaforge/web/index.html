@@ -3,150 +3,189 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>SigmaForge</title>
-<link rel="stylesheet" href="/styles.css">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<script src="theme.js"></script>
+<script type="module" src="app.js"></script>
 </head>
 <body>
-<div id="shell">
+<a class="skip" href="#stage">Skip to content</a>
 
-  <nav id="rail" aria-label="Workspaces">
-    <div class="brand"><b>SigmaForge</b><span id="version">v-</span></div>
-    <button class="rail-btn" data-view="convert" aria-current="true"><span class="glyph">&#8644;</span><span class="name">Convert</span></button>
-    <button class="rail-btn" data-view="explore"><span class="glyph">&#9783;</span><span class="name">Explore</span></button>
-    <button class="rail-btn" data-view="check"><span class="glyph">&#9888;</span><span class="name">Check</span></button>
-    <button class="rail-btn" data-view="logtest"><span class="glyph">&#9655;</span><span class="name">Log test</span></button>
-    <div class="rail-foot"><span class="dot" id="engine-dot"></span><span id="engine-label">offline</span></div>
-  </nav>
+<nav id="rail" aria-label="Workspaces">
+  <div class="brand"><img src="icon.svg" alt="" width="24" height="24"><b>SigmaForge</b></div>
+  <ul class="views">
+    <li><a href="#migrate" data-view="migrate"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h6M3 10h4M3 15h6M11 10h6M14 7l3 3-3 3"/></svg>Migrate</a></li>
+    <li><a href="#convert" data-view="convert"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7h11M12 4l3 3-3 3M16 13H5M8 10l-3 3 3 3"/></svg>Convert</a></li>
+    <li><a href="#explore" data-view="explore"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8h5v4H3zM12 3h5v4h-5zM12 13h5v4h-5zM8 10h2V5h2M10 10v5h2"/></svg>Explore</a></li>
+    <li><a href="#check" data-view="check"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5l1.5 1.5L7 4M3 11l1.5 1.5L7 10M10 5h7M10 11h7M3 16h14"/></svg>Check</a></li>
+    <li><a href="#logtest" data-view="logtest"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3zM6 8l2 2-2 2M10 12h4"/></svg>Log test</a></li>
+  </ul>
 
-  <main id="stage">
+  <section class="ruleset" aria-label="Loaded ruleset">
+    <h2>Ruleset</h2>
+    <p id="ruleset-state">Nothing loaded</p>
+    <button class="btn small" id="ruleset-load" type="button">Load rules</button>
+  </section>
 
-    <!-- ------------------------------------------------------ Convert -->
-    <section class="view active" id="view-convert">
-      <div class="toolbar">
-        <label for="src-format">From</label>
-        <select id="src-format">
-          <option value="auto">detect automatically</option>
-          <option value="sigma">Sigma YAML</option>
-          <option value="wazuh-xml">Wazuh 4 XML</option>
-          <option value="wazuh5-yaml">Wazuh 5 YAML</option>
-          <option value="elastalert2">ElastAlert2 YAML</option>
-        </select>
-        <span class="arrow">&#8594;</span>
-        <label for="dst-format">To</label>
-        <select id="dst-format">
-          <option value="wazuh-xml">Wazuh 4 XML</option>
-          <option value="wazuh5-yaml">Wazuh 5 YAML</option>
-          <option value="sigma">Sigma YAML</option>
-          <option value="elastalert2">ElastAlert2 YAML</option>
-        </select>
-        <label for="start-id">First id</label>
-        <input type="text" id="start-id" size="7" placeholder="auto">
-        <span class="spacer"></span>
-        <label class="check" title="Wazuh rules inherit their parent's conditions; flat formats do not. Parents are looked up in the ruleset loaded under Explore.">
-          <input type="checkbox" id="fold-parents" checked> fold parents
-        </label>
-        <span class="scope-hint" id="scope-hint"></span>
-        <button class="btn ghost" id="load-sample">Load a sample</button>
-        <button class="btn" id="copy-output">Copy output</button>
-        <button class="btn" id="download-output">Download</button>
-        <button class="btn primary" id="do-convert">Convert</button>
+  <div class="rail-foot">
+    <p id="engine-label"></p>
+    <div class="foot-row"><span id="version"></span>
+      <button class="link" id="theme-toggle" type="button">Dark theme</button></div>
+  </div>
+</nav>
+
+<main id="stage" tabindex="-1">
+
+  <section class="view" id="view-migrate" aria-labelledby="h-migrate">
+    <header class="view-head">
+      <div><h1 id="h-migrate">Migrate to Wazuh 5</h1>
+        <p class="lede">See how much of your ruleset carries over, what is lost, and why.</p></div>
+      <div class="actions" id="migrate-actions" hidden>
+        <label class="field"><span>When parent and child both match</span>
+          <select id="child-alerts">
+            <option value="both">both alert, as in Wazuh 5</option>
+            <option value="deepest">only the child, as in Wazuh 4</option>
+          </select></label>
+        <a class="btn primary" id="download-bundle" href="api/migration/bundle">Download rules</a>
       </div>
+    </header>
+    <div id="migrate-body" class="stackv"></div>
+  </section>
 
-      <div class="split">
-        <div class="pane">
-          <div class="pane-head"><span class="tag" id="src-detected">input</span><span id="src-hint"></span></div>
-          <textarea class="code" id="input" spellcheck="false" placeholder="Paste a Sigma rule, a local_rules.xml fragment, or an ElastAlert2 rule. You can also drop a file anywhere on this pane."></textarea>
-        </div>
-        <div class="pane">
-          <div class="pane-head"><span class="tag" id="dst-label">output</span><span id="out-stats"></span></div>
-          <pre class="code" id="output"></pre>
-        </div>
+  <section class="view" id="view-convert" aria-labelledby="h-convert" hidden>
+    <header class="view-head">
+      <div><h1 id="h-convert">Convert a rule</h1>
+        <p class="lede" id="scope-hint"></p></div>
+      <div class="actions">
+        <button class="btn" id="load-sample" type="button">Use a sample</button>
+        <label class="field"><span>From</span>
+          <select id="src-format">
+            <option value="auto">detect</option>
+            <option value="wazuh-xml">Wazuh 4 XML</option>
+            <option value="sigma">Sigma</option>
+            <option value="elastalert2">ElastAlert2</option>
+          </select></label>
+        <label class="field"><span>To</span>
+          <select id="dst-format">
+            <option value="wazuh5">Wazuh 5 rule</option>
+            <option value="sigma">Sigma</option>
+            <option value="wazuh-xml">Wazuh 4 XML</option>
+            <option value="elastalert2">ElastAlert2</option>
+          </select></label>
+        <label class="field" id="opt-start" hidden><span>First rule id</span>
+          <input type="text" inputmode="numeric" id="start-id" size="8" placeholder="automatic"></label>
+        <label class="tick" id="opt-fold" hidden title="A Wazuh 4 rule only runs after its parent matched. This writes the parent's conditions into the result.">
+          <input type="checkbox" id="fold-parents" checked> Include parent conditions</label>
+        <button class="btn primary" id="do-convert" type="button" title="Ctrl + Enter">Convert</button>
       </div>
+    </header>
+    <div class="panes">
+      <div class="pane">
+        <div class="pane-head"><label for="input">Input</label><span class="muted" id="src-detected"></span></div>
+        <textarea class="code" id="input" spellcheck="false" placeholder="Paste a Wazuh 4, Sigma or ElastAlert2 rule, or drop a file here."></textarea>
+      </div>
+      <div class="pane">
+        <div class="pane-head"><span id="dst-label">Result</span><span class="muted" id="out-stats"></span>
+          <span class="push"></span>
+          <button class="link" id="copy-output" type="button" disabled>Copy</button>
+          <button class="link" id="download-output" type="button" disabled>Download</button></div>
+        <pre class="code" id="output" tabindex="0" aria-label="Converted rule"></pre>
+      </div>
+    </div>
+    <div id="convert-notes" aria-live="polite"></div>
+  </section>
 
-      <div class="verdict" id="convert-verdict" hidden></div>
-      <div class="deps" id="convert-dependencies"></div>
-      <div class="diagnostics" id="convert-diagnostics"></div>
-    </section>
+  <section class="view fill" id="view-explore" aria-labelledby="h-explore" hidden>
+    <header class="view-head">
+      <div><h1 id="h-explore">Explore</h1>
+        <p class="lede">Which rule depends on which. Pick one to see what it affects.</p></div>
+      <div class="actions">
+        <label class="field"><span>Find</span>
+          <input type="search" id="tree-filter" size="24" placeholder="id, text, group or technique"></label>
+        <label class="field"><span>Colour by</span>
+          <select id="tree-colour"><option value="status">Wazuh 5 result</option><option value="level">alert level</option></select></label>
+        <label class="field"><span>Export all as</span>
+          <select id="export-format">
+            <option value="">choose a format</option>
+            <option value="wazuh5">Wazuh 5 rules</option>
+            <option value="sigma">Sigma</option>
+            <option value="elastalert2">ElastAlert2</option>
+            <option value="wazuh-xml">Wazuh 4 XML</option>
+          </select></label>
+      </div>
+    </header>
+    <div class="explore">
+      <aside id="domain-list" aria-label="Use-case domains"></aside>
+      <div class="canvas-wrap">
+        <div class="canvas-note" id="tree-note"></div>
+        <div class="canvas" id="canvas" tabindex="0" aria-label="Rule dependency tree"><svg id="tree"></svg></div>
+      </div>
+    </div>
+  </section>
 
-    <!-- ------------------------------------------------------ Explore -->
-    <section class="view" id="view-explore">
-      <div class="toolbar">
-        <button class="btn primary" id="load-rules">Load rules</button>
-        <input type="file" id="rules-file" multiple accept=".xml,.yml,.yaml" hidden>
-        <label for="path-input">or a path on the server</label>
-        <input type="text" id="path-input" size="30" placeholder="/var/ossec/etc/rules">
-        <button class="btn" id="load-path">Load path</button>
-        <span class="spacer"></span>
-        <input type="text" id="tree-filter" size="22" placeholder="filter by id, text or MITRE id">
-        <select id="export-format">
-          <option value="">Export loaded set as…</option>
-          <option value="wazuh5-yaml">Wazuh 5 YAML</option>
-          <option value="sigma">Sigma YAML</option>
-          <option value="elastalert2">ElastAlert2</option>
-          <option value="wazuh-xml">Wazuh 4 XML</option>
-        </select>
+  <section class="view" id="view-check" aria-labelledby="h-check" hidden>
+    <header class="view-head">
+      <div><h1 id="h-check">Check the Wazuh 4 rules</h1>
+        <p class="lede">Mistakes that take a detection offline without an error message.</p></div>
+      <div class="actions">
+        <label class="field"><span>Show</span>
+          <select id="sev-filter">
+            <option value="warning">errors and warnings</option>
+            <option value="error">errors only</option>
+            <option value="info">everything</option>
+          </select></label>
       </div>
-      <div class="split">
-        <aside class="sidebar" id="domain-list"></aside>
-        <div class="canvas-wrap" id="canvas-wrap"><svg id="tree" role="img" aria-label="Rule dependency tree"></svg></div>
-        <aside class="drawer" id="rule-drawer"><div class="empty"><b>No rule selected</b>Pick a node to see its conditions, its parents and everything downstream of it.</div></aside>
-      </div>
-    </section>
+    </header>
+    <div id="lint-results"></div>
+  </section>
 
-    <!-- -------------------------------------------------------- Check -->
-    <section class="view" id="view-check">
-      <div class="toolbar">
-        <button class="btn primary" id="run-lint">Run checks</button>
-        <label for="sev-filter">Show</label>
-        <select id="sev-filter">
-          <option value="info">everything</option>
-          <option value="warning">warnings and errors</option>
-          <option value="error">errors only</option>
-        </select>
-        <span class="spacer"></span>
-        <span id="lint-summary" class="count"></span>
+  <section class="view" id="view-logtest" aria-labelledby="h-logtest" hidden>
+    <header class="view-head">
+      <div><h1 id="h-logtest">Test a log line in Wazuh 4</h1>
+        <p class="lede" id="logtest-lede"></p></div>
+      <div class="actions">
+        <label class="field"><span>Engine</span>
+          <select id="backend">
+            <option value="auto">best available</option>
+            <option value="socket">manager socket</option>
+            <option value="api">Wazuh API</option>
+            <option value="offline">offline, patterns only</option>
+          </select></label>
+        <label class="field"><span>Log format</span>
+          <select id="log-format">
+            <option>syslog</option><option>json</option><option>windows_eventchannel</option>
+            <option>audit</option><option>snort-full</option>
+          </select></label>
+        <label class="field"><span>Location</span>
+          <input type="text" id="location" size="14" value="sigmaforge"></label>
+        <button class="btn primary" id="run-logtest" type="button">Test log</button>
       </div>
-      <div class="diagnostics" id="lint-results" style="max-height:none;flex:1"></div>
-    </section>
+    </header>
+    <div class="panes">
+      <div class="pane split">
+        <div class="pane-head"><label for="raw-log">Log line</label></div>
+        <textarea class="code" id="raw-log" spellcheck="false" placeholder="Paste one line exactly as the agent sends it."></textarea>
+        <div class="pane-head"><label for="scratch-rules">Rules to test</label><span class="muted">empty uses the loaded ruleset</span></div>
+        <textarea class="code" id="scratch-rules" spellcheck="false" placeholder="Paste a rule to try it before it goes near a manager."></textarea>
+      </div>
+      <div class="pane scroll" id="logtest-result" aria-live="polite"></div>
+    </div>
+  </section>
+</main>
 
-    <!-- ------------------------------------------------------ Logtest -->
-    <section class="view" id="view-logtest">
-      <div class="toolbar">
-        <label for="backend">Engine</label>
-        <select id="backend">
-          <option value="auto">auto</option>
-          <option value="socket">manager socket</option>
-          <option value="api">Wazuh API</option>
-          <option value="offline">offline (patterns only)</option>
-        </select>
-        <label for="log-format">Log format</label>
-        <select id="log-format">
-          <option value="syslog">syslog</option>
-          <option value="json">json</option>
-          <option value="windows_eventchannel">windows_eventchannel</option>
-          <option value="audit">audit</option>
-          <option value="snort-full">snort-full</option>
-        </select>
-        <label for="location">Location</label>
-        <input type="text" id="location" size="20" value="sigmaforge">
-        <span class="spacer"></span>
-        <button class="btn primary" id="run-logtest">Test log</button>
-      </div>
-      <div class="logtest-grid">
-        <div class="pane">
-          <div class="pane-head"><span class="tag">raw log</span><span>one event per test</span></div>
-          <textarea class="code" id="raw-log" spellcheck="false" placeholder="Paste one raw log line exactly as the agent would send it."></textarea>
-          <div class="pane-head"><span class="tag">rules under test</span><span>optional &mdash; leave empty to use the loaded set</span></div>
-          <textarea class="code" id="scratch-rules" spellcheck="false" style="max-height:34vh" placeholder="Paste a rule here to test it before it goes anywhere near the manager."></textarea>
-        </div>
-        <div class="pane" style="overflow:auto" id="logtest-result">
-          <div class="empty"><b>Nothing tested yet</b>Paste a log line and run it. If a decoder does not claim the line, no rule that reads a decoded field can ever fire.</div>
-        </div>
-      </div>
-    </section>
+<aside id="drawer" aria-label="Rule details" tabindex="-1" hidden></aside>
 
-  </main>
-</div>
-<script src="/app.js"></script>
+<dialog id="load-dialog" aria-labelledby="h-load">
+  <form method="dialog"><button class="close" aria-label="Close">&times;</button></form>
+  <h2 id="h-load">Load rules</h2>
+  <div id="load-slot"></div>
+</dialog>
+<div id="toasts" role="status" aria-live="polite"></div>
+<div id="tip" role="tooltip" hidden></div>
+<input type="file" id="rules-file" multiple hidden>
+<input type="file" id="rules-folder" webkitdirectory hidden>
+<input type="file" id="alerts-file" hidden>
 </body>
 </html>

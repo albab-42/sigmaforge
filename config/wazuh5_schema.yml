@@ -20,7 +20,7 @@ asset_prefix: rule
 asset_version: 0
 namespace: wazuh
 schema_reference: wazuh/wazuh v5.0.0-beta5
-metadata_author: Detection engineering
+metadata_author: SOC detection engineering
 
 default_parent: decoder/core-wazuh-message/0
 

@@ -679,8 +679,8 @@ def _to_sigma(c: _Collector, rules, source_format, mapper) -> None:
     if source_format == "wazuh-xml":
         c.add(
             "MATCH-CASE-WZ2SIGMA", "confirm", "attention",
-            "Wazuh matches case-sensitively and Sigma is case-insensitive by default, so the "
-            "converted Sigma rule is broader than the Wazuh rule it came from",
+            "a Wazuh pcre2 pattern without (?i) is case-sensitive and Sigma is case-insensitive by "
+            "default, so for those the Sigma rule is broader than the Wazuh rule it came from",
             "usually this is what you want; where the casing was load-bearing (a specific service "
             "account name, a case-sensitive path on Linux) keep it exact with a |re modifier",
         )
@@ -859,3 +859,39 @@ def _to_elastalert(c: _Collector, rules, settings) -> None:
         "Wazuh writes decoder output under a data. prefix in the alerts index (data.srcip, "
         "data.win.eventdata.commandLine); check one real alert document before trusting the query",
     )
+
+
+def from_migration(migration: Any, source_format: str) -> DependencyReport:
+    """The Dependencies section of a Wazuh 5 conversion, one entry per reason."""
+    from .migrate import REASONS
+    report = DependencyReport(source_format=source_format, target_format="wazuh5")
+    seen: Dict[Any, Dependency] = {}
+
+    def add(code: str, kind: str, severity: str, note: str, detail: str, rule: str) -> None:
+        item = seen.get((code, note))
+        if item is None:
+            item = seen[(code, note)] = Dependency(code=code, kind=kind, severity=severity, note=note, detail=detail)
+            report.items.append(item)
+        if rule not in item.rules:
+            item.rules.append(rule)
+
+    for row in migration.rows:
+        rule = str(row["id"])
+        if row["status"] == "silent":
+            add("W5-SILENT", "applied", "info", "never alerts in Wazuh 4, so no rule was written; its conditions "
+                "were folded into the rules that depend on it", "", rule)
+            continue
+        if row["status"] != "converted":
+            _, label, what, todo = REASONS[row["reason_key"]]
+            add((row["problems"][0].split(":")[0] if row["problems"] else "W5-BLOCKED"), "manual", "blocker",
+                f"not written: {label[0].lower() + label[1:]}. {what}", f"{row['detail']}. {todo}", rule)
+            continue
+        for note in row["notes"]:
+            if note["code"] == "ROUTE-CONFIRM":
+                add(note["code"], "applied", "info", f"stored in the '{row['integration']}' integration; if yours has "
+                    "another title, change logsource.product to match it exactly", "", rule)
+            elif note["severity"] == "info":
+                add(note["code"], "applied", "info", note["message"], "", rule)
+            elif note["severity"] == "attention":
+                add(note["code"], "confirm", "attention", note["message"], "", rule)
+    return report

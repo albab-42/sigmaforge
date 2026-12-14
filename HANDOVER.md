@@ -7,7 +7,7 @@ For whoever maintains SigmaForge after the person who set it up has moved on.
 ```bash
 git clone <repo> && cd sigmaforge
 make setup && source .venv/bin/activate
-make test                                    # 77 tests, should be green
+make test                                    # all green
 sigmaforge lint tests/samples/wazuh_local_rules.xml
 ```
 
@@ -30,11 +30,11 @@ step-by-step version of the above, written for someone new to the project.
 | Staging VM + Wazuh API | Full | Needs API credentials; the usual choice |
 | Anywhere, no Wazuh | Pattern matching only | Convert and Check still work completely |
 
-Convert, Explore and Check never need a live Wazuh. Only Log test does.
+Migrate, Convert, Explore and Check never need a live Wazuh. Only Log test does.
 
 ## First-week configuration
 
-Three files, in the order you will need them.
+In the order you will need them.
 
 **`config/settings.yml`** — set `local_id_range` to whatever block your SOC has reserved. The linter uses it to decide whether a rule id is out of bounds, and the converter allocates from it. The default is `[130000, 149999]`.
 
@@ -45,21 +45,23 @@ Three files, in the order you will need them.
 3. Fill in `match:` (which logsources claim it), `wazuh:` (the `if_sid`/`if_group` anchor), and `fields:`.
 4. Convert a Sigma rule for that source and confirm the output uses the decoder's names.
 
-**`config/wazuh5_schema.yml`** — leave alone until you actually have a 5.x build to test against. Then diff one shipped rule asset against SigmaForge's output and adjust the keys.
+**`config/w5_fieldmap.yml`** — Wazuh 4 and Sigma fields in Wazuh 5 names. Add a name only after you have seen the 5.x decoder write it; the file refuses names Wazuh 5 does not know.
+
+**`config/w5_rule_overrides.local.yml`** — your decisions about single rules, each with its reason. It is read after the shipped file and is not part of a release.
 
 ## The Wazuh 4 → 5 migration, in order
 
-1. `sigmaforge lint /var/ossec/etc/rules --fail-on error` and fix everything it flags. Migrating a broken chain gives you a broken chain in a new format.
-2. `sigmaforge graph /var/ossec/etc/rules` and read the tree. Anything showing as an unresolved reference is a rule depending on the stock ruleset — load `/var/ossec/ruleset/rules` alongside to see the full picture.
-3. `sigmaforge convert /var/ossec/etc/rules/local_rules.xml -t wazuh5-yaml -o out/ --deps-out out/migration-notes.md`
-4. Work through the Dependencies section. Three categories will not migrate automatically and the tool marks each one:
-   - `PARENT-W5` — rules whose conditions came entirely from `if_sid`. Wazuh 5 has no rule inheritance (its `parents` list chains decoders), so the parent's conditions must be written into the child's `check` by hand.
-   - `CORR-W5` — correlation rules. `frequency`/`timeframe`/`if_matched_sid` are preserved in `metadata.documentation` but must be rebuilt as 5.x stateful assets. Plan for this being the hard part, not the last part.
-   - `MATCH-REGEX-RE2` — patterns using lookaround or backreferences. The 5.x `regex_match` helper is RE2 and rejects them at load time. Rewrite before cutover, not during it.
-5. Re-verify the asset shape. Beta5 publishes no rule schema, so SigmaForge extrapolates from the decoder contract. Export one shipped rule asset from whatever build you pin, diff it against the output, and correct `config/wazuh5_schema.yml`. Then re-run `make test` — two tests assert the emitted assets satisfy the contract and that every normalize target exists in `config/wazuh5_fields.txt`.
-6. Load into a 5.x staging manager and re-test each rule with Log test against the same sample logs you used on 4.x.
+1. `sigmaforge lint` on the local rules, and fix what it flags. A chain that is silent today stays silent.
+2. `sigmaforge migrate wazuh-rules.tar.gz -o out/ --alerts alerts.json`, with both rule folders in the archive. Read `out/REPORT.md`.
+3. Work through the rules that alert most and do not convert. For "not mapped yet", add the field and run again. For "not possible", decide now what replaces the detection: counting rules are usually the largest loss.
+4. On the Wazuh 5 server, raise `plugins.security_analytics.max_rules_per_detector` if the report asks for it, and enable the integrations it names.
+5. Run `python tools/w5probe.py` against that server if it is not 5.0.0. It measures how the version treats missing fields and similar cases, and the compiler uses the answer.
+6. Load a few rules into a test space, send a known event and confirm one finding. Then load the rest.
+7. Keep Wazuh 4 running beside it until each important rule has fired on both.
 
-Do not skip step 1. The most common migration failure is carrying a chain that was already silent on 4.x and blaming the new engine for it.
+Expect more alerts than before: Wazuh 5 alerts for the parent and the child, where Wazuh 4 showed the child. `--child-alerts deepest` avoids it.
+
+When a new Wazuh 5 version comes out, re-check [WAZUH5.md](WAZUH5.md). It lists the behaviour the compiler depends on and where each item was measured.
 
 ## If something breaks
 
@@ -73,7 +75,7 @@ Do not skip step 1. The most common migration failure is carrying a chain that w
 
 **A conversion warns about N alternatives.** Working as intended. Wazuh cannot express OR inside a rule, so the tool emitted one rule per branch. Review them; sometimes one branch is not worth keeping.
 
-**Converted Sigma rules look too broad.** Read the Dependencies section for `PARENT-UNRESOLVED`. A Wazuh rule inherits its parent's conditions through `if_sid`, and the parent is usually a stock rule that is not loaded. Load `/var/ossec/ruleset/rules` under Explore (or pass `--context` on the CLI) and the parents resolve. Convert and Explore share one index — that is the point of loading the ruleset once per session.
+**Converted Sigma rules look too broad.** Read the Dependencies section for `PARENT-UNRESOLVED`. A Wazuh rule inherits its parent's conditions through `if_sid`, and the parent is usually a stock rule that is not loaded. Load `/var/ossec/ruleset/rules` (or pass `--context` on the command line) and the parents resolve. All pages share the loaded ruleset.
 
 ## Extending it
 
@@ -81,7 +83,7 @@ Do not skip step 1. The most common migration failure is carrying a chain that w
 
 **A new check** — add a `_check_*` function in `lint.py`, call it from `lint()`, give it a code prefix. Add a defective rule to `tests/samples/wazuh_local_rules.xml` and a test asserting the code fires. That sample file is the regression suite; keep it broken.
 
-**A new dependency note** — add a `c.add(...)` call in the relevant direction function in `dependencies.py` (`_from_wazuh_xml`, `_to_sigma`, and so on), then document the code in `DEPENDENCIES.md`. A test asserts the two lists match exactly, so an undocumented code fails the build. Give every note a `detail` line saying *how* to check it — a note the analyst cannot act on is noise, and noise is what makes people stop reading the section.
+**A new dependency note** — add a `c.add(...)` call in the relevant direction function in `dependencies.py` (`_from_wazuh_xml`, `_to_sigma`, and so on), then document the code in `DEPENDENCIES.md`. A test compares the two lists, so an undocumented code fails the build. Codes raised in `w5.py` are documented and tested the same way. Give every note a `detail` line saying *how* to check it — a note the analyst cannot act on is noise, and noise is what makes people stop reading the section.
 
 **A new domain** — edit `config/domains.yml`. First match wins, so put specific patterns above general ones.
 

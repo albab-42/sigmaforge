@@ -8,16 +8,21 @@ same thing. Nothing is persisted, so restarting clears it.
 
 from __future__ import annotations
 
+import copy
+import mimetypes
 import os
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .logtest import LogtestRunner
-from .service import Converter, Workspace, detect_format, load_settings
+from .migrate import REASONS, TARGET_VERSION
+from .service import FORMATS, Converter, Workspace, detect_format, is_decoder_file, load_order, load_settings
 
 BASE_DIR = os.environ.get("SIGMAFORGE_HOME", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -38,7 +43,7 @@ runner = LogtestRunner(_settings.get("logtest", {}))
 class ConvertRequest(BaseModel):
     content: str
     source_format: str = "auto"
-    target_format: str = "wazuh-xml"
+    target_format: str = "wazuh5"
     source_name: str = ""
     start_id: Optional[int] = None
     fold_parents: bool = True
@@ -60,20 +65,17 @@ class LogtestRequest(BaseModel):
     rules_format: str = "auto"
 
 
-@app.get("/", response_class=HTMLResponse)
-def index() -> HTMLResponse:
-    with open(os.path.join(WEB_DIR, "index.html"), "r", encoding="utf-8") as handle:
-        return HTMLResponse(handle.read())
-
-
-@app.get("/app.js")
-def app_js() -> FileResponse:
-    return FileResponse(os.path.join(WEB_DIR, "app.js"), media_type="application/javascript")
-
-
-@app.get("/styles.css")
-def styles() -> FileResponse:
-    return FileResponse(os.path.join(WEB_DIR, "styles.css"), media_type="text/css")
+@app.middleware("http")
+async def headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if not request.url.path.startswith("/api/docs"):
+        # Rule files are untrusted text. Nothing inline runs, nothing is fetched from elsewhere.
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    if not request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-cache"      # an upgrade must not run last version's script
+    return response
 
 
 @app.get("/api/health")
@@ -84,6 +86,8 @@ def health() -> Dict[str, Any]:
         "base_dir": BASE_DIR,
         "fieldmaps": [m.name for m in converter.mapper.maps],
         "local_id_range": converter.settings["local_id_range"],
+        "wazuh5_target": TARGET_VERSION,
+        "stock_rules": len(converter.stock),
         "logtest": runner.status(),
         "workspace": {"rules": len(workspace.rules), "sources": len(workspace.sources)},
     }
@@ -98,6 +102,8 @@ def detect(payload: ConvertRequest) -> Dict[str, str]:
 def convert(payload: ConvertRequest) -> Dict[str, Any]:
     if not payload.content.strip():
         raise HTTPException(status_code=400, detail="content is empty")
+    if payload.target_format not in FORMATS:
+        raise HTTPException(status_code=400, detail=f"unknown target format {payload.target_format!r}")
     result = converter.convert(
         payload.content, payload.source_format, payload.target_format, payload.source_name,
         payload.start_id, fold_parents=payload.fold_parents,
@@ -129,17 +135,77 @@ def convert(payload: ConvertRequest) -> Dict[str, Any]:
 
 @app.post("/api/workspace/load")
 def load(payload: LoadRequest) -> Dict[str, Any]:
-    if payload.replace:
-        workspace.rules, workspace.sources, workspace.errors, workspace.warnings = [], [], [], []
-    for entry in payload.files:
-        workspace.load_text(entry.get("content", ""), entry.get("name", "upload"))
-    if payload.paths:
-        resolved = [p if os.path.isabs(p) else os.path.join(BASE_DIR, p) for p in payload.paths]
-        existing = workspace.rules
-        workspace.load_paths(resolved)
-        if not payload.replace:
-            workspace.rules = existing + workspace.rules
+    try:
+        with workspace.replacing(payload.replace):
+            # `name` may carry the folder the browser read the file from; it decides which definition wins.
+            for entry in sorted(payload.files, key=lambda e: load_order(e.get("name", ""))):
+                name, content = entry.get("name") or "upload", entry.get("content", "")
+                if not is_decoder_file(name, content):
+                    workspace.load_text(content, name.replace("\\", "/").rsplit("/", 1)[-1])
+            if payload.paths:
+                resolved = [p if os.path.isabs(p) else os.path.join(BASE_DIR, p) for p in payload.paths]
+                workspace.load_paths(resolved, replace=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return workspace.summary()
+
+
+MAX_UPLOAD = 64 * 1024 * 1024
+
+
+@app.post("/api/workspace/archive")
+async def load_archive(request: Request, replace: bool = True) -> Dict[str, Any]:
+    """A .zip or .tar.gz of a manager's rule folders, as the raw request body."""
+    # A cross-site form can only send three content types without a preflight; this is none of them.
+    if request.headers.get("content-type", "").split(";")[0] != "application/octet-stream":
+        raise HTTPException(status_code=415, detail="send the archive as application/octet-stream")
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_UPLOAD:
+            raise HTTPException(status_code=413, detail="the archive is larger than 64 MB")
+    try:
+        with workspace.replacing(replace):
+            await run_in_threadpool(workspace.load_archive, bytes(data))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return workspace.summary()
+
+
+def _migration(child_alerts: str):
+    if child_alerts not in ("both", "deepest"):
+        raise HTTPException(status_code=400, detail="child_alerts must be 'both' or 'deepest'")
+    if not workspace.rules:
+        raise HTTPException(status_code=400, detail="no rules loaded")
+    return workspace.migration(child_alerts)
+
+
+@app.get("/api/migration")
+def migration(child_alerts: str = "both") -> Dict[str, Any]:
+    done = _migration(child_alerts)
+    slim = [{k: v for k, v in row.items() if k not in ("notes", "problems")} for row in done.rows]
+    return {"summary": done.summary(), "rows": slim}
+
+
+@app.get("/api/migration/rule")
+def migration_rule(key: str, child_alerts: str = "both") -> Dict[str, Any]:
+    done = _migration(child_alerts)
+    row = next((r for r in done.rows if r["key"] == key), None)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"rule {key} is not loaded")
+    source = ""
+    if row["format"] == "wazuh-xml":    # the last definition of an id is the one in force
+        rule = next((r for r in reversed(workspace.rules) if str(r.id) == row["id"]), None)
+        source = rule.raw.get("xml", "") if rule else ""
+    why = REASONS.get(row["reason_key"])
+    return {**row, "yaml": done.rule_yaml(key), "source": source,
+            "what": why[2] if why else "", "todo": why[3] if why else ""}
+
+
+@app.get("/api/migration/bundle")
+def migration_bundle(child_alerts: str = "both") -> Response:
+    return Response(_migration(child_alerts).bundle(), media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="sigmaforge-wazuh5.zip"'})
 
 
 @app.get("/api/workspace")
@@ -159,7 +225,7 @@ def lint_workspace() -> Dict[str, Any]:
 
 @app.get("/api/workspace/rule/{rule_id}")
 def rule_detail(rule_id: str) -> Dict[str, Any]:
-    match = next((r for r in workspace.rules if r.id == rule_id), None)
+    match = next((r for r in reversed(workspace.rules) if r.id == rule_id), None)
     if match is None:
         raise HTTPException(status_code=404, detail=f"rule {rule_id} is not loaded")
     findings = [f for f in workspace.lint().findings if f.rule_id == rule_id]
@@ -171,6 +237,7 @@ def rule_detail(rule_id: str) -> Dict[str, Any]:
         "mitre": match.mitre,
         "parent_sid": match.parent_sid,
         "parent_group": match.parent_group,
+        "decoder": match.logsource.get("decoder", ""),
         "source": match.source_name,
         "line": match.line,
         "conditions": [
@@ -201,8 +268,13 @@ def rule_detail(rule_id: str) -> Dict[str, Any]:
 def export(target_format: str) -> PlainTextResponse:
     if not workspace.rules:
         raise HTTPException(status_code=400, detail="no rules loaded")
+    if target_format == "wazuh5":
+        done = workspace.migration()
+        return PlainTextResponse("---\n".join(done.rule_yaml(k) for k in done.docs), headers={
+            "Content-Disposition": 'attachment; filename="sigmaforge-export.yml"'})
     try:
-        output, _warnings = converter.write(list(workspace.rules), target_format)
+        # a copy: writing Wazuh XML allocates new ids, and the loaded rules must keep theirs
+        output, _warnings = converter.write(copy.deepcopy(workspace.rules), target_format)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     extension = {"sigma": "yml", "wazuh-xml": "xml", "wazuh5-yaml": "yml", "elastalert2": "yml"}[target_format]
@@ -226,3 +298,7 @@ def logtest(payload: LogtestRequest) -> Dict[str, Any]:
 @app.get("/api/logtest/status")
 def logtest_status() -> Dict[str, Any]:
     return runner.status()
+
+
+mimetypes.add_type("text/javascript", ".js")     # Windows may map .js to text/plain, which modules refuse
+app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

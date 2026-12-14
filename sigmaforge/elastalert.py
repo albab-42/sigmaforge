@@ -178,10 +178,12 @@ def load_elastalert(text: str) -> Tuple[List[Rule], List[str], List[str]]:
             mitre=list(doc.get("mitre_technique_ids") or []),
         )
         query = _extract_query(doc.get("filter") or [])
+        unsupported = None
         if query:
             matches, query_warnings = parse_lucene(query)
             rule.conditions = matches
             warnings.extend(f"'{rule.title}': {w}" for w in query_warnings)
+            unsupported = lucene_unsupported(query)
         else:
             warnings.append(f"'{rule.title}': no query_string filter found; conditions left empty")
         if doc.get("type") == "frequency":
@@ -201,12 +203,43 @@ def load_elastalert(text: str) -> Tuple[List[Rule], List[str], List[str]]:
         priority = doc.get("priority")
         if isinstance(priority, int):
             rule.level = {1: 14, 2: 12, 3: 8, 4: 5, 5: 3}.get(priority, 5)
-        rule.raw = doc
+        rule.raw = dict(doc)
+        if unsupported:
+            rule.raw["_ea_query_unsupported"] = unsupported
+        rtype = str(doc.get("type") or "any")
+        if rtype not in ("any", "frequency"):
+            # cardinality, change, spike, flatline, new_term, metric_aggregation, ...:
+            # an aggregation, never a plain match (D-rules-04).
+            rule.raw["_ea_aggregation"] = rtype
         rules.append(rule)
     return rules, warnings, errors
 
 
-_LUCENE_TERM = re.compile(r'(NOT\s+)?([\w.@\-]+)\s*:\s*("(?:[^"]*)"|\S+)', re.I)
+_LUCENE_TERM = re.compile(r'(NOT\s+)?([\w.@\-]+)\s*:\s*("(?:[^"\\]|\\.)*"|/(?:[^/\\]|\\.)*/|(?:[^\s\\()]|\\.)+)', re.I)
+
+
+def lucene_unsupported(query: str):
+    """Why this query is more than a flat AND of simple `field:value` terms, or None.
+
+    The reader below only understands that shape. Anything else (OR, grouping,
+    negated groups, field-scoped groups, ranges, boosts, fuzzy terms) would be
+    flattened into a different rule, so the compiler refuses it (D-rules-01).
+    """
+    if re.search(r"\bOR\b|\|\|", query):
+        return "OR"
+    rest = _LUCENE_TERM.sub(" ", query)
+    rest = re.sub(r"\b(AND|NOT)\b|&&", " ", rest).strip()
+    if rest:
+        return f"unparsed syntax: {rest[:60]!r}"
+    for _neg, _field, raw in _LUCENE_TERM.findall(query):
+        if raw.startswith(("[", "{")) or re.search(r"(?<!\\)[~^]", raw.strip('"')):
+            return f"range/fuzzy/boost in {raw[:40]!r}"
+    return None
+
+
+def _lucene_unescape(value: str) -> str:
+    """Lucene query_string escaping: a backslash makes the next character literal."""
+    return re.sub(r"\\(.)", r"\1", value)
 
 
 def parse_lucene(query: str) -> Tuple[List[FieldMatch], List[str]]:
@@ -216,7 +249,11 @@ def parse_lucene(query: str) -> Tuple[List[FieldMatch], List[str]]:
         warnings.append("query contains OR; only the AND-ed terms are extracted, review the result")
     matches: List[FieldMatch] = []
     for negate, field_name, raw in _LUCENE_TERM.findall(query):
-        value = raw.strip('"')
+        if raw.startswith("/") and raw.endswith("/") and len(raw) > 1:
+            matches.append(FieldMatch(field=field_name, operator="re", values=[raw[1:-1]],
+                                      negate=bool(negate)))
+            continue
+        value = raw[1:-1] if raw.startswith('"') and raw.endswith('"') and len(raw) > 1 else raw
         operator = "equals"
         if value.startswith("*") and value.endswith("*") and len(value) > 2:
             operator, value = "contains", value.strip("*")
@@ -224,10 +261,11 @@ def parse_lucene(query: str) -> Tuple[List[FieldMatch], List[str]]:
             operator, value = "startswith", value.rstrip("*")
         elif value.startswith("*"):
             operator, value = "endswith", value.lstrip("*")
-        elif value.startswith("/") and value.endswith("/"):
-            operator, value = "re", value.strip("/")
+        if re.search(r"(?<!\\)[*?]", value):
+            # an inner Lucene wildcard: keep it as a Sigma wildcard (same meaning)
+            operator = {"equals": "equals"}.get(operator, operator)
         matches.append(
-            FieldMatch(field=field_name, operator=operator, values=[value.replace("\\", "")], negate=bool(negate))
+            FieldMatch(field=field_name, operator=operator, values=[_lucene_unescape(value)], negate=bool(negate))
         )
     if not matches:
         warnings.append("no field:value terms recognised in the query")

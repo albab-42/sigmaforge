@@ -1,0 +1,12 @@
+# Per-rule decisions made by hand, each with its reason. Only stock rules belong here.
+# Put decisions about your own rules in w5_rule_overrides.local.yml, same layout; it wins.
+# keyword_field: the WCS field a field-less <match>/<regex> is bound to.
+# integration5:  the Wazuh 5 integration title the rule must be stored under.
+rules:
+  "40106":
+    keyword_field: message
+    integration5: wazuh-generic-1
+    reason: >-
+      <match> of 25 '@' (yppasswd buffer-overflow marker) is a test on the log text; in
+      5.0.0 that is `message` for syslog-borne events. Windows eventchannel events carry
+      no such payload.

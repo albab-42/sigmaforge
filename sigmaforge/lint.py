@@ -46,6 +46,7 @@ class Finding:
 class LintReport:
     findings: List[Finding] = field(default_factory=list)
     checked: int = 0
+    shipped: int = 0        # Wazuh's own rules: read to resolve references, not reported on
 
     def add(self, **kwargs) -> None:
         self.findings.append(Finding(**kwargs))
@@ -56,6 +57,7 @@ class LintReport:
             "findings": [asdict(f) for f in self.findings],
             "summary": {
                 "checked": self.checked,
+                "shipped": self.shipped,
                 "errors": counts.get("error", 0),
                 "warnings": counts.get("warning", 0),
                 "info": counts.get("info", 0),
@@ -87,7 +89,23 @@ def lint(rules: List[Rule], graph: Optional[RuleGraph] = None, known_fields: Opt
     _check_fields(rules, report, known_fields)
     _check_cycles(graph, report)
     _check_reachability(rules, by_id, graph, report)
+
+    # With a whole manager loaded, 4,300 rules are Wazuh's. Their quirks are not the
+    # reader's to fix, and 3,321 of them used to bury the dozen findings that were.
+    report.shipped = sum(1 for r in rules if _is_shipped(r.id, r.source_name))
+    report.checked = len(rules) - report.shipped
+    own = {str(r.id) for r in rules if r.id and not _is_shipped(r.id, r.source_name)}
+    report.findings = [f for f in report.findings if not _is_shipped(f.rule_id, f.source)
+                       and not (f.code == "CY001" and not own & set(f.detail.split(" -> ")))]
     return report
+
+
+_SHIPPED_FILE = re.compile(r"^0\d{3}-.+\.xml$")
+
+
+def _is_shipped(rule_id: Optional[str], source: Optional[str]) -> bool:
+    """A rule from a file Wazuh ships (0010-rules_config.xml ... 0998-...), as it shipped it."""
+    return bool(_SHIPPED_FILE.match(source or "")) and str(rule_id or "").isdigit() and int(rule_id) <= STOCK_ID_MAX
 
 
 # --------------------------------------------------------------------------
@@ -101,7 +119,7 @@ def _check_ids(rules: List[Rule], report: LintReport, local_range) -> None:
                        message="Rule has no id attribute", source=rule.source_name, line=rule.line,
                        fix="Assign an id inside your local range.")
             continue
-        if rule.id in seen:
+        if rule.id in seen and "overwrite" not in rule.options:     # overwrite="yes" is how it is meant to be done
             report.add(code="ID002", severity="error", rule_id=rule.id,
                        message=f"Duplicate rule id {rule.id}",
                        detail=f"Also defined in {seen[rule.id].source_name or 'the same file'}"
@@ -133,7 +151,7 @@ def _check_ids(rules: List[Rule], report: LintReport, local_range) -> None:
                        fix="Confirm the override is intentional and permanent. Temporary test overrides left in "
                            "local_rules.xml activate on the next manager restart.")
         elif not (local_range[0] <= numeric <= local_range[1]):
-            report.add(code="ID006", severity="warning", rule_id=rule.id,
+            report.add(code="ID006", severity="info", rule_id=rule.id,
                        message=f"Rule id {rule.id} is outside the configured local range "
                                f"{local_range[0]}-{local_range[1]}",
                        source=rule.source_name, line=rule.line)
@@ -164,6 +182,9 @@ def _check_structure(rules: List[Rule], report: LintReport) -> None:
                            detail="It fires on every event its parent matches.",
                            source=rule.source_name, line=rule.line,
                            fix="Intentional pass-through rules are fine; add a comment saying so.")
+            elif (rule.logsource.get("decoder") or rule.logsource.get("category")) and not (
+                    rule.raw or {}).get("logsource_inferred"):
+                pass        # <decoded_as> or <category> alone is the normal base rule of a source
             else:
                 report.add(code="ST005", severity="error", rule_id=rule.id,
                            message="Rule has neither conditions nor a parent",
@@ -184,7 +205,7 @@ def _check_references(rules, by_id, group_members, report) -> None:
     for rule in rules:
         for sid in _split(rule.parent_sid):
             if sid not in by_id:
-                severity = "info" if int(sid) <= STOCK_ID_MAX and sid.isdigit() else "error"
+                severity = "info" if sid.isdigit() and int(sid) <= STOCK_ID_MAX else "error"
                 report.add(code="RF001", severity=severity, rule_id=rule.id,
                            message=f"if_sid references rule {sid}, which is not in the loaded set",
                            detail="Expected if it is a stock rule. If it was a local rule that has been "
@@ -279,7 +300,9 @@ def _check_correlation(rules, by_id, group_members, report, _stock=None) -> None
 def _check_regex(rules: List[Rule], report: LintReport) -> None:
     for rule in rules:
         for match in rule.conditions:
-            if match.operator != "re":
+            # OS_Regex is its own dialect (a leading `+` is a plain character) and ignores case,
+            # so neither of the first two checks applies to it.
+            if match.operator != "re" or match.flavor in ("osregex", "osmatch"):
                 continue
             for value in match.values:
                 try:
@@ -294,7 +317,7 @@ def _check_regex(rules: List[Rule], report: LintReport) -> None:
                 if re.search(r"[A-Z]", value) and re.search(r"[a-z]", value):
                     report.add(code="RX002", severity="info", rule_id=rule.id,
                                message=f"Mixed-case pattern on '{match.field}' with no (?i) flag",
-                               detail=f"{value}\nWazuh field matching is case-sensitive. A single case mismatch "
+                               detail=f"{value}\nA pcre2 pattern is case-sensitive. A single case mismatch "
                                       "against what the decoder produced is the most common reason a rule that "
                                       "reads correctly never fires.",
                                source=rule.source_name, line=rule.line,

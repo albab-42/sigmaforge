@@ -36,6 +36,10 @@ class FieldMatch:
     values: List[str] = field(default_factory=list)
     negate: bool = False
     source_field: Optional[str] = None  # pre-mapping name, kept for diffing
+    # Wazuh 4 pattern dialect of this one condition: "osregex" (<field>/<regex>
+    # without type), "pcre2", or "osmatch" (<match>). Carried per condition so
+    # it survives parent folding; None for non-Wazuh-4 sources.
+    flavor: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.operator not in OPERATORS:

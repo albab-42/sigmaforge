@@ -1,0 +1,404 @@
+"""A whole ruleset to Wazuh 5: what converts, what does not, and why.
+
+`w5.py` decides one rule at a time. This module runs it over a ruleset and
+answers the questions a migration is planned with: how much carries over, what
+is blocked by the platform and what only by our field map, which integrations
+have to be switched on, and which files to load. The web page, `sigmaforge
+migrate` and tools/w5compile.py all read the same result, so they cannot
+disagree about a number.
+
+Every rule that can alert falls in exactly one class, by the first thing that
+blocks it:
+
+  converted   a Wazuh 5 rule was written
+  todo        5.0.0 decodes the source, but a field or route is not mapped here yet
+  gap         Wazuh 5.0.0 has no way to express it
+  defect      the 4.x rule itself cannot fire or does not compile
+
+Rules that never alert in 4.x (level 0, noalert, no_log) are `silent` and are
+left out of every percentage.
+"""
+
+from __future__ import annotations
+
+import collections
+import csv
+import io
+import json
+import os
+import re
+import zipfile
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+import yaml
+
+from . import __version__, w5
+from .models import Rule
+
+CLASSES = ("converted", "todo", "gap", "defect")
+TARGET_VERSION = "5.0.0"
+DETECTOR_LIMIT = 50      # plugins.security_analytics.max_rules_per_detector, the 5.0.0 default
+
+# Stock 4.x file -> the 5.0.0 integration that decodes the source. A source that
+# is not listed has none.
+FILE_INTEGRATION = {
+    "0015-ossec": "wazuh-fim", "0020-syslog": "system-auth", "0050-ms-exchange": "microsoft-exchange-server",
+    "0075-cisco-ios": "cisco-ios", "0080-sonicwall": "sonicwall-firewall", "0085-pam": "system-auth",
+    "0095-sshd": "system-auth", "0110-ms_dhcp": "microsoft-dhcp", "0245-web": "apache-http",
+    "0250-apache": "apache-http", "0260-nginx": "nginx", "0270-web_appsec": "apache-http", "0275-squid": "squid",
+    "0295-mysql": "mysql", "0300-postgresql": "postgresql", "0315-apparmor": "linux", "0320-clam_av": "clamav",
+    "0345-netscaler": "citrix", "0350-amazon": "aws", "0365-auditd": "auditd", "0380-redis": "redis",
+    "0391-fortigate": "fortinet", "0415-sophos": "sophos", "0440-ms_sqlserver": "microsoft-sqlserver",
+    "0450-mongodb": "mongodb", "0455-docker": "docker", "0475-suricata": "suricata",
+    "0520-vulnerability-detector": "wazuh-vd", "0540-pfsense": "pfsense", "0545-osquery": "osquery",
+    "0555-azure": "azure", "0560-docker_integration": "docker", "0570-sca": "wazuh-sca",
+    "0625-cisco-asa": "cisco-asa", "0635-owlh-zeek": "zeek", "0640-junos": "juniper-junos",
+    "0680-checkpoint-smart1": "checkpoint", "0690-gcp": "gcp", "0695-f5_bigip": "f5-bigip",
+    "0705-sophos_fw": "sophos", "0755-office365": "o365", "0770-gitlab": "gitlab", "0780-fireeye": "fireeye",
+    "0850-audit": "auditd", "0905-cisco-ftd": "cisco-ftd", "0920-oracledb": "oracle",
+    "0925-eset-remote": "eset-protect", "0935-cloudflare-waf": "cloudflare", "0960-macos": "macos",
+    "0990-amazon-security-lake": "aws-amazon-security-lake", "0995-microsoft-graph": "azure",
+    "0998-aws-security-hub-rules": "aws",
+}
+_WINDOWS_FILE = re.compile(r"^0(5[78]|59|6[012]|8[0-9]{2}|9[14]|95)|sysmon|win")
+# Sent by the agent, not stored by the 5.0.0 decoders.
+_DROPPED_FIELDS = {"sca.score", "sca.check.previous_result", "sca.passed", "sca.failed",
+                   "win.eventdata.className"}
+
+# reason key -> (class, short label, what it means, what to do)
+REASONS: Dict[str, Tuple[str, str, str, str]] = {
+    "correlation": ("gap", "Counts or sequences",
+                    "The rule fires on the Nth event in a time window, or after another rule. Wazuh 5 rules judge "
+                    "one event at a time.",
+                    "Rebuild it as an alerting monitor over the findings. The base rule alone would alert on "
+                    "every single event."),
+    "provider": ("gap", "Needs the Windows provider name",
+                 "5.0.0 does not store the event provider. Outside the Security channel one event ID means "
+                 "different things under different providers.",
+                 "Wait for a decoder that stores it, or write a custom decoder."),
+    "source": ("gap", "No decoder for this source",
+               "No Wazuh 5 integration reads this log source, so its events never reach a rule.",
+               "Write a custom integration for the source, then add it to config/w5_routing.yml."),
+    "dropped": ("gap", "Field is discarded",
+                "The value arrives in the raw event, but the 5.0.0 decoders do not store it.",
+                "Wait for a decoder that stores it, or write a custom decoder."),
+    "message": ("gap", "Log text is not stored",
+                "The rule searches the log text and this source writes none that can be searched.",
+                "Rewrite the rule on a stored field, if one carries the same fact."),
+    "cdb": ("gap", "Looks up a CDB list",
+            "Wazuh 5 rules cannot look a value up in a list.",
+            "For a short, stable list, write its values into the rule. For threat intelligence, use enrichment."),
+    "state": ("gap", "Needs memory or a clock",
+              "The rule depends on an earlier event (first time seen, value changed) or on the time of day.",
+              "Rebuild it as an alerting monitor."),
+    "silencer": ("gap", "Its exception cannot be written",
+                 "In Wazuh 4 another rule keeps this one quiet for known cases, and that rule does not convert. "
+                 "Without it this rule would fire on events you chose to ignore.",
+                 "Convert the exception by hand, or accept the extra alerts."),
+    "unmapped": ("todo", "Field or source not mapped yet",
+                 "Wazuh 5 reads this source, but SigmaForge has no verified mapping for what the rule tests.",
+                 "Add the mapping to config/w5_fieldmap.yml after checking it on a real event."),
+    "meta": ("defect", "Tests another rule's details",
+             "The rule tests something like rule.mitre.id. Rules see events, not other rules' alerts, so it never "
+             "fires in Wazuh 4 either.",
+             "Delete it, or use the wanted technique's own rules."),
+    "pattern": ("todo", "Pattern not understood",
+                "SigmaForge could not translate the pattern. It may also be invalid in Wazuh 4.",
+                "Check the pattern with wazuh-logtest, then write it more simply."),
+}
+_BY_CODE = {"CORRELATION": "correlation", "META-RULE-REFERENCE": "meta", "CDB-LIST": "cdb",
+            "W4-TAG-UNSUPPORTED": "state", "FIELD-UNSUPPORTED": "dropped", "MESSAGE-NOT-EMITTED": "message",
+            "OUTCOME-NOT-EMITTED": "dropped", "VALUE-NOT-EMITTED": "dropped", "REGEX-INVALID": "pattern",
+            "LOCATION-ANCHORED": "message", "EXCEPTION-UNFOLDED": "silencer"}
+# On every rule, so it says nothing about one of them.
+_ROUTINE_NOTES = {"ROUTE-CONFIRM"}
+
+
+def _stem(name: str) -> str:
+    return os.path.basename(name or "").replace(".xml", "").replace("_rules", "")
+
+
+def classify(result: w5.Compiled, rule: Optional[Rule], file: str) -> Tuple[str, str, str]:
+    """(class, reason key, integration that reads the source) of one compiled rule."""
+    if result.accepted:
+        return "converted", "", str(result.doc["logsource"]["product"])
+    if result.skipped:
+        return "silent", "", ""
+    problem = result.problems[0] if result.problems else ""
+    code, stem = problem.split(":")[0], _stem(file)
+    named = (re.findall(r"'([^']+)'", problem) or [""])[0]
+    groups = {g.strip() for g in (rule.groups if rule else [])}
+    integration = FILE_INTEGRATION.get(stem, "")
+    if "dpkg" in groups:
+        integration = ""              # replayed: dpkg.log ends unclassified (F-069)
+    if not integration and (_WINDOWS_FILE.search(stem) or
+                            any(m.field.startswith("win.") for m in (rule.conditions if rule else []))):
+        integration = "windows"
+
+    reason = _BY_CODE.get(code, "")
+    if code == "FIELD-NOT-EMITTED":
+        reason = "provider" if "providerName" in problem else "dropped"
+    elif code == "PARENT-NARROWS":
+        reason = "cdb" if "<list>" in problem else (
+            "correlation" if "count" in problem or "frequency" in problem else "state")
+    elif not reason and named in _DROPPED_FIELDS:
+        reason = "dropped"
+    elif not reason:
+        custom = bool(rule and rule.id and str(rule.id).isdigit() and int(rule.id) >= 100000)
+        not_xml = result.source_format != "wazuh-xml"
+        reason = "unmapped" if integration or custom or not_xml else "source"
+    return REASONS[reason][0], reason, integration
+
+
+@dataclass
+class Migration:
+    rows: List[Dict[str, Any]] = field(default_factory=list)
+    docs: Dict[str, Dict[str, Any]] = field(default_factory=dict)     # key -> Wazuh 5 rule
+    read_errors: List[str] = field(default_factory=list)
+    options: Dict[str, str] = field(default_factory=dict)
+
+    def weigh(self, alerts: Dict[str, int]) -> Dict[str, Any]:
+        """Coverage by alert volume: the same classes, each rule counted as often as it fired."""
+        known = {r["id"]: r for r in self.rows}
+        out: Dict[str, Any] = {c: 0 for c in CLASSES + ("silent", "unknown")}
+        missed = []
+        for rule_id, n in alerts.items():
+            row = known.get(str(rule_id))
+            out[row["status"] if row else "unknown"] += n
+            if not row or row["status"] != "converted":
+                missed.append({"id": str(rule_id), "alerts": n, "title": row["title"] if row else "",
+                               "reason": row["reason"] if row else "not in the loaded rules"})
+        out["total"] = sum(alerts.values())
+        out["missed"] = sorted(missed, key=lambda m: -m["alerts"])[:25]
+        return out
+
+    def summary(self) -> Dict[str, Any]:
+        count = collections.Counter(r["status"] for r in self.rows)
+        counts = {c: count.get(c, 0) for c in CLASSES}
+        can_alert = sum(counts.values())
+        expressible = counts["converted"] + counts["todo"]
+        reasons = collections.Counter(r["reason_key"] for r in self.rows if r["reason_key"])
+        need = collections.Counter(r["integration"] for r in self.rows if r["enable"])
+        routes = collections.Counter(r["integration"] for r in self.rows if r["status"] == "converted")
+        return {
+            "counts": counts, "silent": count.get("silent", 0), "can_alert": can_alert,
+            "share": round(100 * counts["converted"] / can_alert, 1) if can_alert else 0.0,
+            "share_expressible": round(100 * counts["converted"] / expressible, 1) if expressible else 0.0,
+            "confirm": sum(1 for r in self.rows if r["status"] == "converted" and r["confirm"]),
+            "reasons": [{"key": k, "class": REASONS[k][0], "label": REASONS[k][1], "what": REASONS[k][2],
+                         "todo": REASONS[k][3], "rules": n} for k, n in reasons.most_common()],
+            "enable": [{"integration": k, "rules": n} for k, n in need.most_common()],
+            "integrations": [{"integration": k, "rules": n} for k, n in routes.most_common()],
+            "over_limit": [{"integration": k, "rules": n} for k, n in routes.most_common() if n > DETECTOR_LIMIT],
+            "detector_limit": DETECTOR_LIMIT,
+            "read_errors": self.read_errors, "options": self.options, "target": TARGET_VERSION,
+        }
+
+    def rule_yaml(self, key: str) -> str:
+        doc = self.docs.get(key)
+        return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, width=120) if doc else ""
+
+    # -- what is written to disk -------------------------------------------
+    def report_markdown(self, weighed: Optional[Dict[str, Any]] = None) -> str:
+        s, c = self.summary(), self.summary()["counts"]
+        out = [f"# Wazuh 4 to Wazuh {TARGET_VERSION}\n\nWritten by SigmaForge {__version__}.\n\n",
+               f"**{c['converted']} of the {s['can_alert']} rules that can alert convert ({s['share']}%).** "
+               f"Of the rules {TARGET_VERSION} is able to express, that is {s['share_expressible']}%.\n\n",
+               "| | Rules |\n|---|---|\n",
+               f"| Converted | {c['converted']} |\n| Not mapped yet | {c['todo']} |\n"
+               f"| Wazuh {TARGET_VERSION} cannot express it | {c['gap']} |\n| Broken in Wazuh 4 | {c['defect']} |\n"
+               f"| Never alerts in Wazuh 4 (not counted) | {s['silent']} |\n"]
+        if self.read_errors:
+            out.append("\n## Files that could not be read\n\nTheir rules are in none of these numbers.\n\n")
+            out += [f"- {e}\n" for e in self.read_errors]
+        if weighed and weighed["total"]:
+            t = weighed["total"]
+            out.append(f"\n## Weighted by your alerts\n\n{weighed['converted']:,} of {t:,} alerts "
+                       f"({100 * weighed['converted'] / t:.1f}%) came from rules that convert.\n\n"
+                       "| Rule | Alerts | Lost because |\n|---|---|---|\n")
+            out += [f"| {m['id']} {_cell(m['title'])} | {m['alerts']:,} | {_cell(m['reason'])} |\n"
+                    for m in weighed["missed"][:15]]
+        out.append("\n## Before you load the rules\n\n"
+                   "1. Try them in a test space. Whether a match becomes a finding depends on your "
+                   "deployment, so confirm that one known event raises one finding.\n"
+                   "2. A parent and its child both alert in Wazuh 5. Wazuh 4 showed only the child"
+                   + (", and this set was written to keep it that way.\n"
+                      if self.options.get("child_alerts") == "deepest" else ".\n")
+                   + "3. A draft space holds 100 rules by default, and a detector 50. Wazuh refuses a detector above "
+                   "its limit, and that integration then raises nothing. "
+                   + ("Over 50 here: " + ", ".join(f"{o['integration']} ({o['rules']})" for o in s["over_limit"])
+                      + ". Raise `plugins.security_analytics.max_rules_per_detector` first.\n"
+                      if s["over_limit"] else "Nothing here is over it.\n"))
+        if s["enable"]:
+            out.append(f"4. Enable these integrations. {TARGET_VERSION} ships them disabled, and until then the "
+                       "rules load and never fire.\n\n| Integration | Rules |\n|---|---|\n")
+            out += [f"| {e['integration']} | {e['rules']} |\n" for e in s["enable"]]
+        out.append("\n## Why rules did not convert\n\n| Reason | Rules | What to do |\n|---|---|---|\n")
+        out += [f"| {r['label']} | {r['rules']} | {r['todo']} |\n" for r in s["reasons"]]
+        out.append("\n## Every rule\n\nThe full list, with the reason for each, is in `coverage.csv`.\n")
+        return "".join(out)
+
+    def coverage_csv(self) -> str:
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, lineterminator="\n")
+        writer.writerow(["rule", "level", "title", "file", "status", "reason", "detail", "integration",
+                         "enable_integration", "confirm"])
+        for r in self.rows:
+            writer.writerow([_plain(x) for x in (
+                r["id"], r["level"], r["title"], r["file"], r["status"], r["reason"], r["detail"], r["integration"],
+                "yes" if r["enable"] else "", " | ".join(n["message"] for n in r["notes"] if n["severity"] == "attention"
+                                                         and n["code"] not in _ROUTINE_NOTES))])
+        return buffer.getvalue()
+
+    def files(self, weighed: Optional[Dict[str, Any]] = None) -> Iterable[Tuple[str, str]]:
+        used: Dict[str, int] = {}
+        payload = []
+        for key, doc in self.docs.items():
+            name = "".join(c if c.isalnum() or c in "-_." else "_" for c in key).strip(".") or "rule"
+            # Windows and macOS file names ignore case: `A.yml` would replace `a.yml`.
+            n = used[name.lower()] = used.get(name.lower(), 0) + 1
+            yield f"rules/{name}{'' if n == 1 else f'_{n}'}.yml", self.rule_yaml(key)
+            payload.append({"integration": f"<{doc['logsource']['product']}-integration-uuid>", "resource": doc})
+        yield "content-manager-payloads.json", json.dumps(payload, indent=1, ensure_ascii=False)
+        yield "coverage.csv", self.coverage_csv()
+        yield "REPORT.md", self.report_markdown(weighed)
+
+    def write(self, out_dir: str, weighed: Optional[Dict[str, Any]] = None) -> None:
+        os.makedirs(os.path.join(out_dir, "rules"), exist_ok=True)
+        for name, text in self.files(weighed):
+            with open(os.path.join(out_dir, *name.split("/")), "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+
+    def bundle(self) -> bytes:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, text in self.files():
+                archive.writestr(name, text)
+        return buffer.getvalue()
+
+
+def _cell(text: Any) -> str:
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _plain(value: Any) -> Any:
+    """Rule text is untrusted: a cell starting with = + - @ would run as a formula in a spreadsheet."""
+    return "'" + value if isinstance(value, str) and value[:1] and value[:1] in "=+-@\t\r" else value
+
+
+# ------------------------------------------------------------------- running
+
+
+def sigma_documents(text: str) -> List[Dict[str, Any]]:
+    return [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
+
+
+def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[str, Any]]] = (),
+        read_errors: Sequence[str] = (), only: Optional[set] = None, target: Optional[w5.W5Target] = None,
+        case: str = "fold", unbound_match: str = "message", child_alerts: str = "both") -> Migration:
+    """Compile a ruleset. `rules` are Wazuh 4 and ElastAlert rules in load order (a later rule
+    with the same id wins, as in Wazuh); `sigma` is (file name, document). `only` limits the
+    result to these rule ids while the rest still resolve parents and exceptions."""
+    target = target or w5.W5Target(converter.base_dir)
+    xml = [r for r in rules if r.origin not in ("sigma", "elastalert2", "wazuh5")]
+    folded, quiet = w5.fold_with_stock(xml, converter.stock) if xml else ([], [])
+    items: List[Tuple[str, Any, str]] = [("wazuh-xml", r, str(r.id)) for r in folded]
+    meta: List[Tuple[str, Optional[Rule], str, Any]] = [(str(r.id), r, r.source_name, r.level) for r in folded]
+    for r in (r for r in rules if r.origin == "elastalert2"):
+        items.append(("elastalert2", r, r.title or r.source_name))
+        meta.append((r.title or r.source_name, r, r.source_name, r.level))
+    for name, doc in sigma:
+        label = str(doc.get("title") or doc.get("id") or name)
+        items.append(("sigma", doc, label))
+        meta.append((label, None, name, str(doc.get("level") or "medium")))
+    results = w5.compile_all(items, target, case=case, unbound_match=unbound_match, child_alerts=child_alerts,
+                             silencers=quiet)
+
+    out = Migration(read_errors=list(read_errors),
+                    options={"case": case, "unbound_match": unbound_match, "child_alerts": child_alerts})
+    rows: Dict[str, Dict[str, Any]] = {}
+    for (label, rule, file, level), (fmt, payload, _), res in zip(meta, items, results):
+        if only is not None and label not in only:
+            continue
+        key = label
+        if fmt != "wazuh-xml":                       # only Wazuh ids replace one another
+            n = 2
+            while key in rows:
+                key, n = f"{label} #{n}", n + 1
+        status, reason, integration = classify(res, rule, file)
+        detail = (res.problems[0].split(": ", 1)[-1] if res.problems else "") if status != "silent" else res.skipped
+        notes = [n.to_dict() for n in res.notes]
+        title = (rule.description or rule.title) if rule else str(payload.get("title") or label)
+        rows[key] = {
+            "key": key, "id": label, "title": title or label, "level": level, "file": os.path.basename(file or ""),
+            "format": fmt, "status": status, "reason_key": reason, "reason": REASONS[reason][1] if reason else "",
+            "detail": detail, "integration": integration,
+            "enable": status == "converted" and integration in w5.DISABLED_BY_DEFAULT,
+            "confirm": any(n["severity"] == "attention" and n["code"] not in _ROUTINE_NOTES
+                           and n["code"] != "INTEGRATION-DISABLED" for n in notes),
+            "notes": notes, "problems": list(res.problems),
+        }
+        out.docs.pop(key, None)
+        if status == "converted":
+            out.docs[key] = res.doc
+    out.rows = list(rows.values())
+    return out
+
+
+def context_for(rules: Sequence[Rule], scope: Sequence[Rule]) -> List[Rule]:
+    """The part of a loaded ruleset a conversion of `rules` depends on: the parents they
+    inherit from, the silent children that keep them quiet, and those children's parents."""
+    own = {str(r.id) for r in rules if r.id}
+    keep_original = {str(r.id) for r in rules if "overwrite" in (r.options or [])}
+    by_id: Dict[str, List[Rule]] = {}
+    by_group: Dict[str, List[str]] = {}
+    children: Dict[str, List[str]] = {}
+    for r in scope:
+        if not r.id or r.origin in ("sigma", "elastalert2", "wazuh5"):
+            continue
+        by_id.setdefault(str(r.id), []).append(r)
+        for g in r.groups:
+            by_group.setdefault(g, []).append(str(r.id))
+        for p in str(r.parent_sid or "").replace(",", " ").split():
+            children.setdefault(p, []).append(str(r.id))
+
+    def above(r: Rule) -> List[str]:
+        return (str(r.parent_sid).replace(",", " ").split() if r.parent_sid
+                else by_group.get((r.parent_group or "").strip(), []))
+
+    wanted: set = set()
+    todo = list(own)
+    while todo:
+        for kid in children.get(todo.pop(), []):
+            if kid not in wanted:
+                wanted.add(kid)
+                todo.append(kid)
+    todo = [p for r in rules for p in above(r)] + [p for i in wanted for r in by_id[i] for p in above(r)]
+    while todo:
+        i = todo.pop()
+        if i in by_id and i not in wanted:
+            wanted.add(i)
+            todo += [p for r in by_id[i] for p in above(r)]
+    wanted = (wanted - own) | (keep_original & set(by_id))
+    return [r for r in scope if r.id and str(r.id) in wanted]
+
+
+def count_alerts(lines: Iterable[str]) -> Dict[str, int]:
+    """Alerts per rule id, from alerts.json (one per line) or a `rule,count` CSV."""
+    hits: collections.Counter = collections.Counter()
+    for line in lines:
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                rule = json.loads(line)
+            except ValueError:
+                continue
+            rule = rule.get("_source", rule).get("rule")
+            if isinstance(rule, dict) and rule.get("id"):
+                hits[str(rule["id"])] += 1
+        else:
+            m = re.match(r'"?(\d+)"?\s*[,;\t]\s*"?(\d+)"?\s*$', line)
+            if m:
+                hits[m.group(1)] += int(m.group(2))
+    return dict(hits)

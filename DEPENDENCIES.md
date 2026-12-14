@@ -11,7 +11,7 @@ sigmaforge convert local_rules.xml -t sigma --deps-out notes.md
 sigmaforge deps local_rules.xml -t sigma --json        # for tooling
 ```
 
-and underneath the output in the Convert view of the web interface.
+and underneath the result in the Convert view of the web interface.
 
 ## How to read a note
 
@@ -170,12 +170,14 @@ last part.
 ## Matching semantics
 
 **`MATCH-CASE-SIGMA2WZ`** — Sigma matches case-insensitively by default and
-Wazuh does not, so patterns are emitted with `(?i)`. This is the most common
-reason a hand-translated rule reads correctly and never fires.
+Wazuh's pcre2 does not, so patterns are emitted with `(?i)`. Leaving it out is
+a common reason a hand-translated rule reads correctly and never fires.
 
-**`MATCH-CASE-WZ2SIGMA`** — the reverse. Wazuh is case-sensitive and Sigma is
-not, so the converted Sigma rule is *broader* than the Wazuh rule. Usually
-fine; where casing was load-bearing, keep it exact with `|re`.
+**`MATCH-CASE-WZ2SIGMA`** — the reverse. A pcre2 pattern without `(?i)` is
+case-sensitive and Sigma is not, so the converted Sigma rule is *broader* than
+that Wazuh rule. Usually fine; where casing was load-bearing, keep it exact with
+`|re`. Wazuh's other two pattern types, OS_Match and OS_Regex, ignore case, so
+rules using those are not affected.
 
 **`MATCH-REGEX-OSREGEX`** — Wazuh `<regex>` and `<field>` use OS_Regex, which
 is not PCRE. `+` and `*` apply only to the character classes `\w \d \s \p \W
@@ -261,7 +263,131 @@ Lossy, and does not round-trip to the same number.
 `alert_by_email`, `check_diff`) have no equivalent and were dropped. These
 affect alerting, not matching, so the detection logic is intact.
 
-## Wazuh 5 specifics
+## Wazuh 5 rules
+
+These codes belong to the `wazuh5` target, the rules Wazuh 5.0.0 loads. A rule
+that cannot be converted faithfully is not written, and the note names the
+reason. The same reasons, counted over a whole ruleset, are the Migrate page and
+`sigmaforge migrate`.
+
+**`W5-BLOCKED`** — the rule was not written. The sentence says why, and starts
+with one of the reasons in the first table below.
+
+**`W5-SILENT`** — the rule never alerts in Wazuh 4 (level 0 or `noalert`), so it
+is not written as a rule. Its conditions are carried into the rules under it.
+
+**`ROUTE-CONFIRM`** — `logsource.product` was set to the integration that should
+own the rule. It must equal the integration's title in your deployment exactly,
+or the rule is stored where no detector reads it.
+
+### Why a rule is not written
+
+| Code | Meaning |
+|---|---|
+| `ABSENCE-UNVERIFIED` | The decoder condition needs a "field must be absent" test that has not been seen working on 5.0.0. |
+| `CASE-ALL-SLASH` | An `|all` list holds values with `/`, which cannot be made case-insensitive without turning AND into OR. |
+| `CDB-LIST` | The rule looks up a CDB list. Wazuh 5 rules have no list lookup. |
+| `CHANNEL-UNMAPPED` | The Windows channel it names has no confirmed counterpart in `event.dataset`. |
+| `CONDITION-LIST` | A Sigma rule with several `condition` entries. Split it into one rule each. |
+| `CONDITION-SYNTAX` | The Sigma `condition` could not be parsed. The note quotes the place. |
+| `CORRELATION` | The rule counts events or follows a sequence (`frequency`, `if_matched_sid`). A Wazuh 5 rule sees one event at a time. |
+| `DUP-FIELD` | Two OR-lists on one field inside a list selection. Write them as two selections. |
+| `EA-QUERY-UNSUPPORTED` | The ElastAlert query is more than a flat AND of simple terms. |
+| `EXCEPTION-UNFOLDED` | A child rule takes events away from this one in Wazuh 4 and cannot be written as a filter. Without it the rule would alert too often. |
+| `FIELD-BY-EVENT` | 5.0.0 writes the field to different places for different events, and the rule does not say which events it means. |
+| `FIELD-NOT-EMITTED` | The 5.0.0 decoders drop this value, for example the Windows provider name. |
+| `FIELD-NOT-INDEXED` | The field exists in the schema but is not indexed, so no rule can search it. |
+| `FIELD-UNKNOWN` | No counterpart is known for the field. If you know it, add it to `config/w5_fieldmap.yml`. |
+| `FIELD-UNSUPPORTED` | The field has no counterpart in the Wazuh Common Schema. The note gives the detail. |
+| `FIELDLESS-RULE` | A condition names no field, which makes the whole detector slow. Only with `--unbound-match block`. |
+| `FLAVOR-UNKNOWN` | It is not clear which of the two Wazuh 4 pattern languages is meant, and they read this one differently. |
+| `HASH-AMBIGUOUS` | The algorithm of a hash value cannot be told from its length. |
+| `INTEGRATION-AMBIGUOUS` | The rule tests the `integration` field several times or negated. |
+| `IP-MIXED` | Exact addresses and prefixes are mixed in one list. Split them. |
+| `LOCATION-ANCHORED` | The rule matches the `(agent) ip->` prefix of `location`, which 5.0.0 does not store. |
+| `MESSAGE-HEADER-STRIPPED` | The rule matches a log header that 5.0.0 removes from `message`. |
+| `MESSAGE-NOT-EMITTED` | The rule matches the log text, and 5.0.0 stores no text for these events. |
+| `META-RULE-REFERENCE` | The rule tests another rule's details, such as `rule.mitre.id`. Wazuh never puts those in an event, so it does not fire in Wazuh 4 either. |
+| `MODIFIER-UNSUPPORTED` | Wazuh 5 does not know this Sigma modifier. |
+| `NEGATED-RANGE` | A negated range of status codes. |
+| `NO-CONDITIONS` | Nothing is left to match on. The rule would fire on every event. |
+| `OSMATCH-MIXED-ANCHORS` | Alternatives with and without `^` or `$` are mixed on a field that cannot express it. |
+| `OUTCOME-NOT-EMITTED` | The rule needs the audit result, which 5.0.0 does not record for this source. |
+| `PARENT-MULTI-ROUTE` | Its parents' events belong to different integrations, and one Wazuh 5 rule runs in one. Split the rule. |
+| `PARENT-NARROWS` | A parent limits the rule in a way Wazuh 5 cannot. Without it the rule would alert too often. |
+| `PARENT-UNANCHORED` | A parent only means "every event of this decoder", and no 5.0.0 field tells those events apart. |
+| `PARENT-UNRESOLVED` | The parent is not in the stock rules or in what you loaded. Load it as well. |
+| `REGEX-INVALID` | The pattern could not be translated. It may be invalid in Wazuh 4 as well. |
+| `REGEX-LENGTH` | One pattern is longer than the 1,000 characters Wazuh 5 allows and is not a list that could be split. |
+| `REGEX-SLASH` | The pattern still holds a bare `/`, which Wazuh 5 cannot carry. |
+| `REGEX-UNSUPPORTED` | The pattern uses something the Wazuh 5 pattern language lacks, such as a lookahead or a backreference. |
+| `ROUTE-NO-INTEGRATION` | Wazuh 5.0.0 has no integration for this source, so nothing would evaluate the rule. |
+| `ROUTE-UNRESOLVED` | The source is not assigned to an integration yet. Add it to `config/w5_routing.yml`. |
+| `SELECTION-SHAPE` | A Sigma selection that is neither a map nor a list. |
+| `SEVERITY-MIXED` | One test mixes audit results with log levels. |
+| `SEVERITY-PATTERN` | A severity test that is not a plain word. |
+| `TYPE-MISMATCH` | The test does not fit the type of the field, for example a text pattern on a number. |
+| `VALUE-NOT-EMITTED` | 5.0.0 never writes any of the values the rule looks for. |
+| `VALUE-TRANSLATION` | The decoder translates this value through a table, and the test cannot be carried through it. |
+| `W4-TAG-UNSUPPORTED` | A Wazuh 4 element limits the rule, for example by time of day, and has no counterpart. |
+
+### What was changed, or rests on an assumption
+
+| Code | Meaning |
+|---|---|
+| `CASE-ENUMERATED` | Every upper and lower case spelling is listed, because the value holds a `/`. Exact. |
+| `CASE-LITERAL` | Matching is case-sensitive because you chose `--case literal`. |
+| `CASE-VARIANTS` | A long value with a `/`: only the original, lower and upper case spellings match. Confirm that is enough. |
+| `CATEGORY-IMPLIED` | The Sigma category was written out as event codes. Confirm they are the ones you collect. |
+| `CHANNEL-TO-DATASET` | A Windows channel test became `event.dataset`. |
+| `DECODER-ANCHOR` | `decoded_as` became a test on a field only that decoder writes. |
+| `DECODER-UNANCHORED` | `decoded_as` has no counterpart here. Other sources in the same integration may match too. |
+| `DUP-FIELD-MERGED` | Two conditions on one field were joined with `|all`. |
+| `DUP-FIELD-SPLIT` | Two OR-lists on one field were split into two selections. |
+| `EXCEPTION-FOLDED` | A child rule that silences this one in Wazuh 4 became a `not` filter. |
+| `FIELD-CASE` | The field name was found by ignoring upper and lower case. |
+| `FIELD-DERIVED` | The field was read from the 5.0.0 decoder source and not yet seen on a real event. Confirm with one. |
+| `FIELD-INFERRED` | The field was mapped by reasoning, which the note gives. Confirm with one event. |
+| `HAND-BOUND` | A decision from `config/w5_rule_overrides.yml` was applied. |
+| `HASHES-SPLIT` | The Sysmon `Hashes` text became one field per algorithm. |
+| `INTEGRATION-ANCHOR` | A test on `integration` chose where the rule goes. |
+| `INTEGRATION-BY-FIELDS` | The fields it uses exist in one integration only, so it goes there. |
+| `INTEGRATION-DISABLED` | The integration ships switched off. Until you enable it the rule loads and never fires. |
+| `IP-PREFIX-CIDR` | Address prefixes became CIDR ranges. |
+| `KEYWORD-ALL-FIELDS` | A text test on a Windows event searches any field, as Wazuh 4 searched the whole record. |
+| `KEYWORD-SUBSTRING` | Sigma keywords match inside a value. A plain Wazuh 5 keyword must equal the whole value. |
+| `KEYWORD-TO-MESSAGE` | `<match>` and `<regex>` became a test on `message`. |
+| `MOD-UTF16LE` | `utf16le` became `wide`. |
+| `NEGATION-ABSENT` | A `not` was extended so that events without the field still match, as in Sigma. |
+| `NEGATION-GUARD` | The negated field must exist, as in Wazuh 4. |
+| `NEGATION-NATIVE` | No extension was needed: the profiled version already treats a missing field as "not". |
+| `NUMERIC-EXACT` | A pattern that meant one number became that number. |
+| `PARENT-ALT-DROPPED` | One of several parents could not be resolved. Events that reach the rule only through it are missed. |
+| `PARENT-ALTERNATIVES` | The rule has several parents, joined with OR. |
+| `PARENT-ANY` | One parent has no test of its own, so the others add nothing. |
+| `PROFILE-MISSING` | No target profile was found, so the slower and always correct form was used. Run `tools/w5probe.py`. |
+| `PROVIDER-ANY` | A test for "any provider" was dropped. Every Windows event has one. |
+| `PROVIDER-IMPLIED` | The provider test was dropped, because the channel and event id already imply it. |
+| `REGEX-APPROX` | The pattern was approximated. The note says how; check it against a real value. |
+| `REGEX-SPLIT` | A pattern over 1,000 characters was split into several. They mean the same together. |
+| `ROUTE-FALLBACK` | The rule went to your fallback integration. |
+| `SEVERITY-REWRITE` | A severity test became `event.outcome` or `log.level`. |
+| `SILENCER-DEAD` | A silencing child tests a field that never occurs, so it was left out. |
+| `STATUS-PREFIX-RANGE` | A prefix of an HTTP status became a range. |
+| `TITLE-DEDUPED` | The title was made unique. Wazuh 5 refuses duplicates. |
+| `UNBOUND-BOUND-TO-MESSAGE` | A test without a field was tied to `message`. Events without text are not covered. |
+| `UNBOUND-QUARANTINED` | A test without a field was kept and sent to a separate integration, because it is slow. |
+| `VALUE-ANY` | A test that every event passes was dropped. |
+| `VALUE-OUTSIDE-TABLE` | One of the values is never written by 5.0.0 and can never match. |
+| `VALUE-TRANSLATED` | The value was replaced by the word 5.0.0 writes for it. |
+| `W4-RATE-LIMIT` | Wazuh 4 limited how often the alert repeats. Wazuh 5 alerts every time. |
+| `WINDASH` | A flag may start with `-`, `/`, or an en, em or bar dash, as Sigma defines `windash`. Wazuh 5's own modifier covers only the first two. |
+| `WIN-BACKSLASH` | Doubled backslashes were halved. Wazuh 5 stores one where Wazuh 4 stores two. |
+
+## Wazuh 5 beta assets (old format)
+
+These codes belong to `wazuh5-yaml`, the engine asset published with 5.0.0-beta5.
+Wazuh 5.0.0 does not load it. It is kept for reading old files.
 
 **`SCHEMA-W5-BETA`** — the 5.x rule asset shape here is modelled on the
 decoder asset contract published in `v5.0.0-beta5`. The engine ships JSON

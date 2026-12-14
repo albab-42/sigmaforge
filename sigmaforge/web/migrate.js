@@ -1,0 +1,326 @@
+/* The whole ruleset at once: what converts, what is lost, what to do first. */
+import { $, $$, STATUS, api, applySizes, cached, copyText, drawerHead, esc, getMigration, highlight, loaded, num,
+  openDrawer, percent, plural, statusTag, store, toast } from "./core.js";
+import { loadPanel } from "./load.js";
+
+const body = $("#migrate-body");
+const PAGE = 100;
+const CLASSES = ["converted", "todo", "gap", "defect"];
+const view = { q: "", status: "", reason: "", confirm: false, sort: "", down: false, shown: PAGE, open: "" };
+let data = null;
+let weights = null;          // { counts: Map(id -> alerts), name }
+
+export function forget() { data = null; weights = null; Object.assign(view, { q: "", status: "", reason: "", confirm: false, sort: "", shown: PAGE, open: "" }); }
+
+export async function render() {
+  $("#migrate-actions").hidden = !loaded();
+  if (!loaded()) { loadPanel(body); return; }
+  if (!data) body.innerHTML = `<p class="busy">Converting ${plural(store.summary.rules, "rule")}…</p>`;
+  const version = store.version;
+  try {
+    const next = await getMigration();
+    if (version !== store.version) return;
+    data = next;
+    draw();
+  } catch (error) {
+    body.innerHTML = `<div class="notice err">${esc(error.message)}</div>`;
+  }
+}
+
+/* ------------------------------------------------------------------- the page */
+
+function draw() {
+  const s = data.summary;
+  if (!s.can_alert) {
+    body.innerHTML = `${readErrors(s)}<div class="panel empty"><b>None of these rules can alert</b>
+      All ${plural(s.silent, "rule")} are level 0 or marked noalert, so there is nothing to convert.</div>`;
+    return;
+  }
+  body.innerHTML = `
+    ${readErrors(s)}
+    <section class="panel" aria-label="Result">
+      <div class="headline">
+        <div class="hero">${percent(s.counts.converted, s.can_alert)}</div>
+        <p class="say">${num(s.counts.converted)} of the ${num(s.can_alert)} rules that can alert convert to Wazuh 5.
+          <small>Leaving out what Wazuh ${esc(s.target)} cannot express, it is
+          ${percent(s.counts.converted, s.counts.converted + s.counts.todo)}.
+          ${s.silent ? `${plural(s.silent, "rule")} never alert in Wazuh 4 and are not counted.` : ""}</small></p>
+      </div>
+      <div class="bar-title">By rule</div>
+      ${segments(s.counts, s.can_alert, "rule")}
+      <div id="weighed">${weighed()}</div>
+      <ul class="legend">${CLASSES.map((c) => `<li><i class="swatch fill-${c}"></i>${STATUS[c].word}</li>`).join("")}
+        ${weights ? `<li><i class="swatch fill-unknown"></i>Not in these rules</li>` : ""}</ul>
+    </section>
+    <div class="two">
+      <section class="panel"><h2>Why rules do not convert</h2>${reasons(s)}</section>
+      <section class="panel"><h2>Before you load them</h2>${firstSteps(s)}</section>
+    </div>
+    <section class="panel" id="rules-panel">
+      <div class="table-tools"><h2>Rules</h2>
+        <label class="field"><span>Find</span><input type="search" id="row-q" size="26" placeholder="id, title, file or field"></label>
+        <label class="field"><span>Result</span><select id="row-status"><option value="">all</option>
+          ${[...CLASSES, "silent"].map((c) => `<option value="${c}">${STATUS[c].word}</option>`).join("")}</select></label>
+        <label class="field"><span>Reason</span><select id="row-reason"><option value="">any</option>
+          ${s.reasons.map((r) => `<option value="${r.key}">${esc(r.label)}</option>`).join("")}</select></label>
+      </div>
+      <div class="table-wrap" id="rows"></div>
+    </section>`;
+  applySizes(body);
+  $("#row-q").value = view.q;
+  bind();
+  rows();
+}
+
+const readErrors = (s) => (s.read_errors.length ? `<div class="notice err" role="alert">
+  <b>${plural(s.read_errors.length, "file")} could not be read.</b> Those rules are missing from every number below.
+  <ul>${s.read_errors.slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : "");
+
+function segments(counts, total, word, classes = CLASSES) {
+  return `<div class="seg" role="group" aria-label="Share of ${word}s by result">${classes.filter((c) => counts[c]).map((c) => {
+    const share = counts[c] / total;
+    const name = c === "unknown" ? "Not in these rules" : STATUS[c].word;
+    const say = `${name}: ${plural(counts[c], word)}, ${percent(counts[c], total)}`;
+    return `<button type="button" class="fill-${c}${share < 0.07 ? " slim" : ""}" data-status="${c}" data-grow="${counts[c]}"
+      data-tip="${say}" aria-label="${say}">${share < 0.07 ? "" : percent(counts[c], total)}</button>`;
+  }).join("")}</div>`;
+}
+
+function weighed() {
+  if (!weights) {
+    return `<div class="bar-title">By alert volume
+      <span class="muted">Rules that fire daily matter more than rules that never do.</span></div>
+      <button class="btn small" type="button" id="pick-alerts">Add alerts.json</button>
+      <span class="muted">Counted in this browser. The alerts are not uploaded.</span>`;
+  }
+  const t = tally();
+  return `<div class="bar-title">By alert volume
+      <span class="muted">${percent(t.converted, t.total)} of ${plural(t.total, "alert")} in ${esc(weights.name)} came from rules that convert</span>
+      <button class="link" type="button" id="drop-alerts">Remove</button></div>
+    ${segments(t, t.total, "alert", [...CLASSES, "unknown"])}`;
+}
+
+function tally() {
+  const known = new Map(data.rows.map((r) => [r.id, r.status]));
+  const out = { converted: 0, todo: 0, gap: 0, defect: 0, unknown: 0, total: 0 };
+  weights.counts.forEach((n, id) => {
+    const status = known.get(id);
+    out[CLASSES.includes(status) ? status : "unknown"] += n;
+    out.total += n;
+  });
+  return out;
+}
+
+function reasons(s) {
+  if (!s.reasons.length) return `<p class="muted">Every rule that can alert converts.</p>`;
+  const top = s.reasons[0].rules;
+  return `<div class="reasons">${s.reasons.map((r) => `
+    <button type="button" data-reason="${r.key}" aria-pressed="${view.reason === r.key}" data-tip="${esc(r.what)}">
+      <span>${esc(r.label)}</span>
+      <span class="track"><i class="fill-${r.class}" data-width="${(100 * r.rules) / top}"></i></span>
+      <span class="n">${num(r.rules)}</span></button>`).join("")}</div>`;
+}
+
+const listed = (items) => {
+  const names = items.slice(0, 4).map((i) => i.integration);
+  if (items.length > 4) names.push(`${items.length - 4} more`);
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+};
+
+function firstSteps(s) {
+  const steps = [];
+  if (s.over_limit.length) {
+    steps.push([`Raise the limit of ${s.detector_limit} rules per detector`,
+      `${esc(s.over_limit.map((o) => `${o.integration} has ${num(o.rules)}`).join(", "))}. Above the limit Wazuh refuses the
+       detector, and that integration raises nothing. The setting is
+       <code>plugins.security_analytics.max_rules_per_detector</code>.`]);
+  }
+  if (s.enable.length) {
+    const n = s.enable.reduce((sum, e) => sum + e.rules, 0);
+    steps.push([`Enable ${esc(listed(s.enable))}`,
+      `Wazuh ${esc(s.target)} ships ${s.enable.length === 1 ? "this integration" : "these integrations"} switched off.
+       Until then ${plural(n, "rule")} will load and never fire.`]);
+  }
+  if (s.confirm) {
+    steps.push([`Review ${plural(s.confirm, "rule")}`,
+      `Each rests on an assumption you can confirm, shown in its details.
+       <button class="link" type="button" id="show-confirm">Show them</button>`]);
+  }
+  steps.push(["Send one known event through a test space",
+    `SigmaForge checks the rules, not your server. Confirm once that a match there becomes a finding before you rely on it.`]);
+  return `<ul class="todo-list">${steps.map(([title, text]) => `<li><h3>${title}</h3><p>${text}</p></li>`).join("")}</ul>`;
+}
+
+function bind() {
+  $$(".seg [data-status], .reasons [data-reason]", body).forEach((el) => el.addEventListener("click", () => {
+    if (el.dataset.status === "unknown") return;
+    if (el.dataset.reason) {
+      const off = view.reason === el.dataset.reason;
+      filter({ reason: off ? "" : el.dataset.reason, status: "", confirm: false }, !off);
+    } else filter({ status: el.dataset.status, reason: "", confirm: false }, true);
+  }));
+  $("#row-q").addEventListener("input", (e) => filter({ q: e.target.value }));
+  $("#row-status").addEventListener("change", (e) => filter({ status: e.target.value, reason: "", confirm: false }));
+  $("#row-reason").addEventListener("change", (e) => filter({ reason: e.target.value, status: "", confirm: false }));
+  if ($("#show-confirm")) $("#show-confirm").addEventListener("click", () => filter({ confirm: true, status: "", reason: "" }, true));
+  if ($("#pick-alerts")) $("#pick-alerts").addEventListener("click", () => {
+    const input = $("#alerts-file");
+    input.value = "";
+    input.onchange = () => input.files[0] && countAlerts(input.files[0]);
+    input.click();
+  });
+  if ($("#drop-alerts")) $("#drop-alerts").addEventListener("click", () => {
+    weights = null;
+    if (view.sort === "alerts") view.sort = "";
+    draw();
+  });
+}
+
+function filter(change, scroll) {
+  Object.assign(view, change, { shown: PAGE });
+  $$(".reasons button", body).forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.reason === view.reason)));
+  rows();
+  if (scroll) $("#rules-panel").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}
+
+/* ------------------------------------------------------------------ the table */
+
+const byId = (a, b) => String(a.id).localeCompare(String(b.id), "en", { numeric: true });
+const SORTS = {
+  id: byId,
+  level: (a, b) => Number(b.level) - Number(a.level) || byId(a, b),
+  alerts: (a, b) => (weights.counts.get(b.id) || 0) - (weights.counts.get(a.id) || 0) || byId(a, b),
+};
+
+function rows() {
+  $("#row-status").value = view.status;
+  $("#row-reason").value = view.reason;
+  const q = view.q.trim().toLowerCase();
+  let list = data.rows.filter((r) =>
+    (!view.status || r.status === view.status) && (!view.reason || r.reason_key === view.reason) &&
+    (!view.confirm || (r.confirm && r.status === "converted")) &&
+    (!q || `${r.id} ${r.title} ${r.file} ${r.integration} ${r.detail}`.toLowerCase().includes(q)));
+  const sort = view.sort || (weights ? "alerts" : "id");
+  list = list.sort(SORTS[sort]);
+  if (view.down) list.reverse();
+  const head = (key, label, cls = "") => `<th class="${cls}" ${sort === key ? `aria-sort="${view.down ? "descending" : "ascending"}"` : ""}>
+    <button type="button" data-sort="${key}">${label}${sort === key ? (view.down ? " ↑" : " ↓") : ""}</button></th>`;
+  const host = $("#rows");
+  if (!list.length) {
+    host.innerHTML = `<div class="empty"><b>No rule matches</b><button class="link" type="button" id="clear-filters">Clear the filters</button></div>`;
+    $("#clear-filters").addEventListener("click", () => {
+      $("#row-q").value = "";
+      filter({ q: "", status: "", reason: "", confirm: false });
+    });
+    return;
+  }
+  host.innerHTML = `<table><thead><tr>${head("id", "Rule")}${head("level", "Level", "num")}<th>Title</th><th>Result</th><th>Why, or where it goes</th>
+      ${weights ? head("alerts", "Alerts", "num") : ""}</tr></thead>
+    <tbody>${list.slice(0, view.shown).map((r) => `<tr data-key="${esc(r.key)}" class="${r.key === view.open ? "on" : ""}">
+      <td><button class="rowlink" type="button">${esc(r.id)}</button></td><td class="num">${esc(r.level)}</td>
+      <td class="title">${esc(r.title)}</td><td>${statusTag(r.status)}</td>
+      <td class="why">${r.status === "converted" ? `${esc(r.integration)}${r.confirm ? ", to review" : ""}` : esc(r.reason)}</td>
+      ${weights ? `<td class="num">${num(weights.counts.get(r.id))}</td>` : ""}</tr>`).join("")}</tbody></table>
+    <div class="more"><span>${view.confirm ? "To review: " : ""}${num(Math.min(view.shown, list.length))} of ${plural(list.length, "rule")}</span>
+      ${list.length > view.shown ? `<button class="link" type="button" id="more">Show ${num(Math.min(PAGE, list.length - view.shown))} more</button>` : ""}
+      ${view.confirm ? `<button class="link" type="button" id="all-rules">Show all rules</button>` : ""}</div>`;
+  $$("[data-sort]", host).forEach((b) => b.addEventListener("click", () => {
+    view.down = sort === b.dataset.sort ? !view.down : false;
+    view.sort = b.dataset.sort;
+    rows();
+  }));
+  $$("tbody tr", host).forEach((tr) => tr.addEventListener("click", () => {
+    if (!String(getSelection())) openRule(tr.dataset.key);
+  }));
+  if ($("#more")) $("#more").addEventListener("click", () => { view.shown += PAGE; rows(); });
+  if ($("#all-rules")) $("#all-rules").addEventListener("click", () => filter({ confirm: false }));
+}
+
+function mark(key) {
+  view.open = key;
+  $$("#rows tbody tr").forEach((tr) => tr.classList.toggle("on", tr.dataset.key === key));
+}
+
+/* ------------------------------------------------------------- one rule, in full */
+
+const ROUTINE = new Set(["ROUTE-CONFIRM"]);
+
+export async function openRule(key) {
+  try {
+    const r = await cached(`api/migration/rule?key=${encodeURIComponent(key)}&child_alerts=${store.childAlerts}`);
+    mark(key);
+    const confirm = r.notes.filter((n) => n.severity === "attention" && !ROUTINE.has(n.code));
+    const done = r.notes.filter((n) => n.severity === "info");
+    const el = openDrawer(`
+      ${drawerHead(r.title, `Rule ${esc(r.id)}, level ${esc(r.level)}${r.file ? `, ${esc(r.file)}` : ""}`)}
+      <section>${statusTag(r.status)}
+        ${r.status === "converted" ? `<p>Goes to the <code>${esc(r.integration)}</code> integration.</p>`
+        : r.status === "silent" ? `<p>${esc(r.detail)}</p>`
+        : `<p>${esc(r.what)}</p><p class="muted">${esc(r.detail)}</p><p><b>What to do:</b> ${esc(r.todo)}</p>`}</section>
+      ${confirm.length && r.status === "converted" ? `<section><h3>Confirm</h3><ul class="notes">${confirm.map((n) => `<li>${esc(n.message)}</li>`).join("")}</ul></section>` : ""}
+      ${r.yaml ? `<section><h3>Wazuh 5 rule<span class="push"></span><button class="link" type="button" data-copy="yaml">Copy</button></h3>
+        <pre class="code block" tabindex="0">${highlight(r.yaml)}</pre></section>` : ""}
+      ${r.source ? `<section><h3>Wazuh 4 rule</h3><pre class="code block" tabindex="0">${highlight(r.source)}</pre></section>` : ""}
+      ${done.length && r.status === "converted" ? `<section><h3>Changed in translation</h3><ul class="notes">${done.map((n) => `<li class="info">${esc(n.message)}</li>`).join("")}</ul></section>` : ""}
+      ${r.format === "wazuh-xml" ? `<section><a class="btn small" href="#explore/${encodeURIComponent(r.id)}">Show what depends on it</a></section>` : ""}`,
+    { closed: () => mark("") });
+    const copy = $("[data-copy]", el);
+    if (copy) copy.addEventListener("click", () => copyText(r.yaml, "Rule"));
+    mark(key);
+  } catch (error) { toast(error.message, true); }
+}
+
+/* ------------------------------------------------------------ weighing by alerts */
+
+async function countAlerts(file) {
+  const button = $("#pick-alerts");
+  button.disabled = true;
+  const counts = new Map();
+  const add = (id, n) => counts.set(String(id), (counts.get(String(id)) || 0) + n);
+  const take = (line) => {
+    const text = line.trim();
+    if (text[0] === "{") {
+      try {
+        const doc = JSON.parse(text);
+        const rule = (doc._source || doc).rule;
+        if (rule && rule.id) add(rule.id, 1);
+      } catch (_) { /* a cut-off line */ }
+    } else {
+      const m = /^"?(\d+)"?\s*[,;\t]\s*"?(\d+)"?$/.exec(text);
+      if (m) add(m[1], Number(m[2]));
+    }
+  };
+  try {
+    let read = 0;
+    let stream = file.stream().pipeThrough(new TransformStream({
+      transform(chunk, out) {
+        read += chunk.byteLength;
+        button.textContent = `Counting… ${Math.round((100 * read) / file.size)}%`;
+        out.enqueue(chunk);
+      } }));
+    if (/\.gz$/i.test(file.name)) stream = stream.pipeThrough(new DecompressionStream("gzip"));
+    const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (rest + value).split("\n");
+      rest = lines.pop();
+      lines.forEach(take);
+    }
+    take(rest);
+    if (!counts.size) throw new Error("No alerts were found in that file. Use alerts.json with one alert per line, or a CSV of rule,count.");
+    weights = { counts, name: file.name };
+    draw();
+  } catch (error) {
+    toast(error.message || "That file could not be read.", true);
+    button.disabled = false;
+    button.textContent = "Add alerts.json";
+  }
+}
+
+$("#child-alerts").addEventListener("change", (e) => {
+  store.childAlerts = e.target.value;
+  $("#download-bundle").href = `api/migration/bundle?child_alerts=${store.childAlerts}`;
+  render();
+});

@@ -26,9 +26,31 @@ import json
 import os
 from typing import Dict, List, Optional
 
-from .models import FieldMatch, Rule
+from .models import Correlation, FieldMatch, Rule
 
 BUNDLED = "config/stock_rules.json.gz"
+
+
+# First-class Wazuh 4 elements that are OS_Match patterns by default.
+_OSMATCH_ELEMENTS = {"srcport", "dstport", "srcuser", "dstuser", "user", "program_name", "hostname",
+                     "id", "url", "status", "action", "protocol", "system_name", "extra_data"}
+
+
+def _condition(c: List) -> FieldMatch:
+    """[field, op, values, negate(, flavor)] -> FieldMatch.
+
+    The fifth element is the Wazuh 4 pattern dialect (tools/stock_index.py).
+    Index entries written before it existed stored native elements as
+    `equals`; those are OS_Match patterns, so they are read as such.
+    """
+    field_name, op, values, negate = c[0], c[1], list(c[2]), bool(c[3])
+    flavor = c[4] if len(c) > 4 else None
+    if flavor is None and op == "equals" and field_name in _OSMATCH_ELEMENTS:
+        from .wazuh_xml import _split_alternatives
+        op, flavor = "contains", "osmatch"
+        values = [part for v in values for part in _split_alternatives(v)]
+    return FieldMatch(field=field_name, operator=op, values=values, negate=negate,
+                      source_field=field_name, flavor=flavor)
 
 
 class StockIndex:
@@ -86,13 +108,11 @@ class StockIndex:
             groups=list(entry.get("G", [])),
             origin="wazuh-xml",
             source_name="wazuh stock ruleset",
-            logsource={"decoder": entry["d"]} if entry.get("d") else {},
-            conditions=[
-                FieldMatch(field=c[0], operator=c[1], values=list(c[2]),
-                           negate=bool(c[3]), source_field=c[0])
-                for c in entry.get("c", [])
-            ],
-            raw={"stock": True},
+            logsource=dict(entry.get("L") or ({"decoder": entry["d"]} if entry.get("d") else {})),
+            conditions=[_condition(c) for c in entry.get("c", [])],
+            correlation=Correlation(**entry["k"]) if entry.get("k") else None,
+            options=list(entry.get("o", [])),
+            raw={"stock": True, **({"unhandled_tags": dict(entry["u"])} if entry.get("u") else {})},
         )
         self._cache[key] = rule
         return rule
@@ -105,6 +125,50 @@ class StockIndex:
                     self._by_group.setdefault(name, []).append(rule_id)
         return [r for r in (self.get(i) for i in self._by_group.get(group, [])) if r]
 
+    def scope_for(self, rules: List[Rule]) -> List[Rule]:
+        """The stock rules a conversion of `rules` needs for parent folding.
+
+        Parent chains for if_sid (comma lists split) and if_group references the
+        input does not define itself, plus the stock original of every
+        `overwrite="yes"` rule, whose if_sid / if_group Wazuh 4 keeps.
+        """
+        from .inherit import MAX_ALTERNATIVES
+        known = {str(r.id) for r in rules if r.id}
+        needed: List[str] = []
+        for r in rules:
+            if r.parent_sid:
+                needed += [p for p in str(r.parent_sid).replace(",", " ").split() if p not in known]
+            elif r.parent_group:
+                members = self.in_group(r.parent_group.strip())
+                if len(members) <= MAX_ALTERNATIVES:
+                    needed += [str(m.id) for m in members if m.id and str(m.id) not in known]
+            if r.id and "overwrite" in (r.options or []):
+                needed.append(str(r.id))
+        return self.resolution_scope(needed)
+
+    def silencers_for(self, rules: List[Rule]) -> List[Rule]:
+        """Stock rules that never alert and sit below one of `rules`.
+
+        Converting only a custom file that overwrites 61618 must still see stock 61619
+        (level 0, if_sid 61618): in Wazuh 4 it takes the event and 61618 stays quiet.
+        """
+        known = {str(r.id) for r in rules if r.id}
+        kids: Dict[str, List[str]] = {}
+        for rid, e in self._raw.items():
+            for p in str(e.get("s", "")).replace(",", " ").split():
+                kids.setdefault(p, []).append(rid)
+        out, seen, todo = [], set(), list(known)
+        while todo:
+            for kid in kids.get(todo.pop(), []):
+                if kid in seen or kid in known:
+                    continue
+                seen.add(kid)
+                todo.append(kid)
+                e = self._raw[kid]
+                if int(e.get("l", 0)) == 0 or {"noalert", "no_log"} & set(e.get("o", [])):
+                    out.append(self.get(kid))
+        return out
+
     def resolution_scope(self, needed: List[str]) -> List[Rule]:
         """Only the stock rules a conversion actually references.
 
@@ -112,9 +176,10 @@ class StockIndex:
         ambiguous -- `syslog` alone matches hundreds -- so pull the chain for
         the ids that are genuinely referenced and nothing else.
         """
+        from .inherit import MAX_ALTERNATIVES
         out: List[Rule] = []
         seen: set = set()
-        queue = [str(n) for n in needed if n]
+        queue = [p for n in needed if n for p in str(n).replace(",", " ").split()]
         while queue:
             rule_id = queue.pop()
             if rule_id in seen:
@@ -125,5 +190,12 @@ class StockIndex:
                 continue
             out.append(rule)
             if rule.parent_sid:
-                queue.append(rule.parent_sid)
+                # `if_sid a,b` names several parents; each one's chain is needed.
+                queue += str(rule.parent_sid).replace(",", " ").split()
+            elif rule.parent_group:
+                # inherit.py folds a multi-member if_group as an OR of its members'
+                # chains (up to MAX_ALTERNATIVES); a wider group stays unresolved.
+                members = self.in_group(rule.parent_group.strip())
+                if len(members) <= MAX_ALTERNATIVES:
+                    queue += [str(m.id) for m in members if m.id]
         return out

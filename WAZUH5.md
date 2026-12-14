@@ -1,0 +1,132 @@
+# The Wazuh 5 target: what was verified, and where
+
+SigmaForge 4 compiles one way: Wazuh 4 XML, ElastAlert and Sigma into Wazuh 5
+rules. This page records what that target actually is. Every item was read out
+of source at the commits current on 2026-09-22; documentation was used only
+where source agreed with it. When a later Wazuh 5 release changes one of these,
+this is the page to re-check.
+
+## Wazuh 5 rules are Sigma rules
+
+The Wazuh 5 engine (wazuh/wazuh, tag v5.0.0-beta5, src/engine) decodes and
+normalises only. The word "rules" appears in it only in SCA tests. Detection
+runs in the indexer: the Content Manager plugin stores Sigma rules and Wazuh's
+fork of OpenSearch Security Analytics compiles each one to a `query_string`
+and runs it through a percolator
+(wazuh/wazuh-indexer-plugins docs/ref/modules/ruleset-management/rules.md;
+wazuh/wazuh-indexer-security-analytics rules/backend/OSQueryBackend.java).
+
+So yes: they are the same Sigma, with a `metadata` block holding the title,
+required `status` and `level` from closed sets, optional `mitre` (parallel id
+and name arrays) and `compliance` blocks, and one field whose meaning changes.
+
+## Facts that decide acceptance
+
+`logsource.product` is a routing key, not a platform. It must equal the owning
+integration's `metadata.title` exactly, may not contain spaces or
+`\ / : * ? " < > |`, and a mismatch stores the rule where no detector reads it.
+Every rule is therefore flagged ROUTE-CONFIRM until config/w5_routing.yml has
+been checked against a 5.x deployment.
+
+Every detection field must exist in the Wazuh Common Schema or the rule is
+rejected. WCS is ECS 9.1 plus Wazuh fields: 2,362 fields, shipped as
+config/wcs_fields.json from wcs/stateless/events/main/docs/fields.csv. It has
+no winlog.*, no powershell.*, no process.target.*, and no fields for logon
+type, granted access, call trace or integrity level.
+
+Titles must be unique within a space, and a draft space holds 100 rules by
+default (content-manager api.md, max_rules).
+
+## Facts that decide meaning
+
+Matching is case-sensitive and whole-value. `rule_analyzer` is a keyword
+tokenizer with no lowercase filter (resources/mappings/detector-settings.json).
+Standard Sigma is case-insensitive.
+
+`re|i` is documented but not implemented. SigmaModifierFacade registers exactly
+fifteen modifiers: contains, startswith, endswith, base64, base64offset, wide,
+windash, re, cidr, all, lt, lte, gt, gte, exists. A rule using `|i`, `|m`,
+`|s`, `|cased`, `|utf16le`, `|expand` or `|fieldref` fails to parse. So case
+insensitivity is encoded into the regex as `[aA]` classes.
+
+A regex is Lucene RegExp inside `field: /.../`. The backend strips a leading
+`^` and trailing `$` and pads unpinned ends with `.*`; an anchor on one branch
+of a top-level alternation anchors the whole pattern. It escapes only `"` and
+`\`, so a `/` inside a regex ends the term early and breaks the query.
+
+`not X` is true when the field is absent. The backend's unit test
+(testConvertNotWithParenthesis) suggests the opposite; the live detection
+endpoint was measured with one and with two fields (F-022, batch 4571). Wazuh 4
+is different: an absent field fails a test, negated or not, so a negated
+`<field>` also gets `field|exists: true`.
+
+`not (a and not b)` is accepted and never fires (F-076). The compiler emits
+`(not a or b)`. `not (a and b)`, `not (a or b)` and `(p and not q) or (...)`
+are evaluated correctly.
+
+One regex may hold at most 1,000 characters; a longer one is refused with 400.
+The server pads a pattern with `.*` after that check, and one that then passes
+1,000 is accepted and never fires (batch 4560). The compiler keeps a margin.
+Long alternations are split into a list of patterns, which is an OR.
+
+A `/` cannot appear in a regex. It travels as `[^ !-.0-<U+10FFFD>]`, a class
+that names every other printable character (batch 4572).
+
+A plain keyword compiles to a phrase over every field, which under a keyword
+tokenizer means "some field equals this exactly", not "the event contains this".
+
+`windash` expands only `-` and `/`, not the en, em and bar dashes the
+documentation lists.
+
+## Wazuh 4 facts the compiler depends on
+
+OS_Match and OS_Regex compare through a lower-casing `charmap`
+(src/os_regex/os_match_execute.c, os_regex_execute.c at v4.10.4): `<match>`,
+`<regex>` and `<field>` without type="pcre2" are case-insensitive. pcre2 is
+case-sensitive unless the pattern starts with `(?i)`. In OS_Regex `\.` means
+any character and a bare `.` is literal.
+
+Earlier SigmaForge versions said Wazuh 4 matching was case-sensitive across the
+board. That was wrong for OS_Match and OS_Regex, and the MATCH-CASE notes those
+versions emitted for them should be disregarded.
+
+## How the compiler keeps meaning
+
+Strings with letters become case-folded regexes, anchored by the modifier.
+A regex that is one whole literal (`^4732$`) is emitted as an exact value: the
+percolator can pick candidate rules by an exact term and cannot by a regex.
+
+`not X` gains `field|exists: false` alternatives for Sigma and ElastAlert
+sources only when the target profile (config/w5_target_profile.yml, written by
+tools/w5probe.py) does not say they are unnecessary.
+
+Windows Sigma categories gain an explicit event.code (process_creation is
+event 1), because a Wazuh 5 rule runs against every event of its integration.
+
+Keywords become unbound case-folded substring regexes. Address prefixes on ip
+fields become CIDR. Sysmon's Hashes string splits into per-algorithm fields.
+Top-level regex alternations split into separate values. Lookarounds,
+backreferences and word boundaries are blocked. Level-0 Wazuh 4 rules are
+skipped; their conditions live on in the children they are folded into.
+Correlation rules are blocked: emitting only the base match would alert on
+every event instead of at the threshold.
+
+## Measured on the corpora
+
+Stock Wazuh 4.x ruleset, 3,808 rules that can alert: 1,265 convert (33.2 %),
+or 59.6 % of those Wazuh 5.0.0 can express. `sigmaforge migrate` lists the rest by
+cause. The SigmaHQ and ElastAlert figures of earlier
+versions predate the current compiler and were removed; tools/w5baseline.py
+measures them again.
+
+## What still needs a Wazuh 5 manager
+
+107 of the 127 integrations ship disabled. A rule for a disabled integration is
+accepted and never fires; the migration report names the ones to enable.
+
+A detector holds at most 50 rules, and on the 5.0.0 GA build tested, rules in the
+custom space get no detector by themselves (F-034, F-038).
+
+New field mappings should be confirmed by replaying a raw event through the
+engine and the result through the Content Manager's logtest
+endpoint.

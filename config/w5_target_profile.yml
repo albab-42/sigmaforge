@@ -1,0 +1,33 @@
+# Target capability profile for the lab VM (Wazuh 5.0.0 GA).
+# Hand-written from VM evidence until tools/w5probe.py generates it. Every quirk names
+# the probe that measured it. The compiler takes a quirk-dependent shortcut only when
+# the quirk is recorded here; with no profile it uses the conservative branch.
+target:
+  wazuh: "5.0.0 GA"
+  measured: "2026-12-12"
+  host: "lab VM, 12 GB, VirtualBox"
+quirks:
+  regex_doubles_backslash:
+    present: true
+    evidence: "F-024, L1 probes R1-R7 (verification/work/probe3_*)"
+    note: "backend_safe() output is correct either way; no gate needed"
+  negation_true_when_absent:
+    present: true
+    scope: any                   # one field: F-022 probe P3; two fields: batch 4571 form N6
+    evidence: "F-022, L1 probe P3; VM batch 4571"
+  exists_false_supported:
+    present: true
+    evidence: "F-022 probe P1"
+  lbracket_in_regex_class_rejected:
+    present: true
+    evidence: "probe S2: a[[]b -> 400"
+  class_trailing_dash_is_literal:
+    present: false
+    evidence: "probe S3: a[x-]b does not match a-b; T1 a[-x]b does"
+  fieldless_rule_widens_monitor_scope:
+    present: true
+    evidence: "F-027 timing (62 rules 2.5 s; +1 field-less 7.5 s; +38 >120 s); RuleFieldScope.java"
+# Share of L3 (engine-decoded) events that carry `message`, per integration: the honest
+# coverage of a rule bound to `message` under --unbound-match=message (F-027).
+message_coverage:
+  windows: "537/970 L3 Windows events (55%) carry message (replay, 2026-12-11)"
