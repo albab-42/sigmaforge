@@ -597,3 +597,70 @@ def test_a_folder_is_read_to_the_bottom_and_an_error_names_its_file(converter, t
     ws.load_paths([str(tmp_path)])
     assert sorted(r.id for r in ws.rules) == ["130100", "130598"]
     assert ws.errors and all("bad.yml" in e for e in ws.errors)
+
+
+# ---------------------------------------------------------------------- repair, severity digits, own and stock
+
+
+def tagged(rid, tech="T1546.008", name="Accessibility Features", parent="61603"):
+    return rule(rid, f'<if_sid>{parent}</if_sid><field name="rule.mitre.id">{tech}</field>'
+                     f'<field name="rule.mitre.technique">{name}</field>')
+
+
+def test_the_sysmon_repair_is_off_until_asked_for(converter):
+    ws = space(converter, group(tagged(130300)))
+    off, on = ws.migration(), ws.migration(sysmon_tags=True)
+    assert off.summary()["repairable"] == on.summary()["repairable"] == 1
+    assert off.rows[0]["status"] == "defect" and not off.docs
+    assert on.rows[0]["status"] == "converted" and on.rows[0]["confirm"]
+    text = json.dumps(on.docs["130300"]["detection"])
+    assert "technique_id=T1546[.]008," in text and "technique_name=Accessibility Features$" in text
+    assert "SYSMON-TAG" in {n["code"] for n in on.rows[0]["notes"]}
+    assert ws.rules[0].conditions[0].field == "rule.mitre.id"         # the loaded rules stay as they were
+
+
+def test_the_repair_leaves_alone_what_it_cannot_know(converter):
+    outside = rule(130301, '<if_sid>5716</if_sid><field name="rule.mitre.id">T1110</field>')
+    pattern = tagged(130302, tech="T1546|T1547")
+    other = rule(130303, '<if_sid>61603</if_sid><field name="rule.level">7</field>')
+    done = space(converter, group(outside, pattern, other)).migration(sysmon_tags=True)
+    assert {r["status"] for r in done.rows} == {"defect"} and done.summary()["repairable"] == 0
+
+
+def test_a_child_of_a_repaired_rule_says_so_too(converter):
+    child = rule(130305, '<if_sid>130304</if_sid><field name="win.eventdata.image" type="pcre2">(?i)mshta</field>')
+    done = space(converter, group(tagged(130304), child)).migration(sysmon_tags=True)
+    row = next(r for r in done.rows if r["id"] == "130305")
+    assert row["status"] == "converted" and "SYSMON-TAG" in {n["code"] for n in row["notes"]}
+
+
+@pytest.mark.parametrize("value,expected", [("5|6", [5, 6]), ("^3$", 3), ("12", None), ("8", None)])
+def test_a_cisco_ftd_severity_is_one_digit(converter, value, expected):
+    text = group(rule(130310, f'<decoded_as>cisco-ftd</decoded_as><field name="event.severity">{value}</field>'
+                              '<field name="event.id">605004</field>'))
+    done = space(converter, text).migration()
+    if expected is None:
+        assert done.rows[0]["status"] != "converted"
+        return
+    det = done.docs["130310"]["detection"]["selection"]
+    assert det["event.severity"] in (expected, [expected])
+    assert any(k.startswith("event.code") for k in det) and not any(k.startswith("event.id") for k in det)
+
+
+def test_own_and_stock_rules_are_counted_apart(converter):
+    ws = Workspace(converter)
+    ws.load_text(group(CERTUTIL), "local_rules.xml")
+    ws.load_text(group(rule(5716, "<decoded_as>sshd</decoded_as><match>Failed</match>", 5)), "0095-sshd_rules.xml")
+    s = ws.migration().summary()
+    assert s["own"]["converted"] == 1 and sum(s["own"].values()) == 1 and sum(s["stock"].values()) == 1
+    weighed = ws.migration().weigh({"130100": 3, "999": 5})
+    assert (weighed["rules"], weighed["rules_carried"]) == (1, 1)
+    assert "Your own rules" in ws.migration().report_markdown()
+
+
+def test_the_repair_reaches_the_command_line(converter, tmp_path, capsys):
+    (tmp_path / "a.xml").write_text(group(tagged(130300)), "utf-8")
+    cli(["--base-dir", ROOT, "migrate", str(tmp_path)])
+    assert "--sysmon-tags" in capsys.readouterr().out
+    cli(["--base-dir", ROOT, "migrate", str(tmp_path), "--sysmon-tags"])
+    assert "1 of 1 rules" in capsys.readouterr().out

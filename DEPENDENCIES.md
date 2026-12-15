@@ -312,7 +312,7 @@ or the rule is stored where no detector reads it.
 | `LOCATION-ANCHORED` | The rule matches the `(agent) ip->` prefix of `location`, which 5.0.0 does not store. |
 | `MESSAGE-HEADER-STRIPPED` | The rule matches a log header that 5.0.0 removes from `message`. |
 | `MESSAGE-NOT-EMITTED` | The rule matches the log text, and 5.0.0 stores no text for these events. |
-| `META-RULE-REFERENCE` | The rule tests another rule's details, such as `rule.mitre.id`. Wazuh never puts those in an event, so it does not fire in Wazuh 4 either. |
+| `META-RULE-REFERENCE` | The rule tests another rule's details, such as `rule.mitre.id`. Wazuh never puts those in an event, so it does not fire in Wazuh 4 either. On Sysmon events the Migrate page or `--sysmon-tags` can repair it. |
 | `MODIFIER-UNSUPPORTED` | Wazuh 5 does not know this Sigma modifier. |
 | `NEGATED-RANGE` | A negated range of status codes. |
 | `NO-CONDITIONS` | Nothing is left to match on. The rule would fire on every event. |
@@ -376,6 +376,8 @@ or the rule is stored where no detector reads it.
 | `REGEX-APPROX` | The pattern was approximated. The note says how; check it against a real value. |
 | `REGEX-SPLIT` | A pattern over 1,000 characters was split into several. They mean the same together. |
 | `ROUTE-FALLBACK` | The rule went to your fallback integration. |
+| `SEVERITY-DIGIT` | A Cisco FTD severity pattern became exact numbers. Read from the decoder source, so try one event. |
+| `SYSMON-TAG` | The rule, or one it runs under, was repaired to test the technique in Sysmon's RuleName. Check that your Sysmon configuration writes `technique_id=...` there. |
 | `SEVERITY-REWRITE` | A severity test became `event.outcome` or `log.level`. |
 | `SILENCER-DEAD` | A silencing child tests a field that never occurs, so it was left out. |
 | `STATUS-PREFIX-RANGE` | A prefix of an HTTP status became a range. |

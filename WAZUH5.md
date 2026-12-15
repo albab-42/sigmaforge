@@ -113,8 +113,8 @@ every event instead of at the threshold.
 
 ## Measured on the corpora
 
-Stock Wazuh 4.x ruleset, 3,808 rules that can alert: 1,265 convert (33.2 %),
-or 59.6 % of those Wazuh 5.0.0 can express. `sigmaforge migrate` lists the rest by
+Stock Wazuh 4.x ruleset, 3,808 rules that can alert: 1,287 convert (33.8 %),
+or 60.7 % of those Wazuh 5.0.0 can express. `sigmaforge migrate` lists the rest by
 cause. The SigmaHQ and ElastAlert figures of earlier
 versions predate the current compiler and were removed; tools/w5baseline.py
 measures them again.

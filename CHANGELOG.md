@@ -2,6 +2,15 @@
 
 Each version below has a Git tag. Version 2 was never archived, so it has no tag.
 
+## 4.0.0rc4 (2026-12-15)
+
+- Migrate shows your own rules and Wazuh's stock rules separately. With an alerts file it also counts how many of the
+  rules that raised alerts carry over.
+- Optional repair for Sysmon rules that test `rule.mitre.id`: they test the technique in Sysmon's RuleName instead. Off by
+  default, and only useful if your Sysmon configuration writes `technique_id=...` there.
+- 22 more stock rules and 4 more monitors, all for Cisco FTD. Their mapping was read from the Wazuh 5.0.0 decoder source
+  and has not been replayed on a server yet.
+
 ## 4.0.0rc3 (2026-12-14)
 
 - Rules that count events (`frequency` with `if_matched_sid` or `if_matched_group`) become alerting monitors for Wazuh 5.

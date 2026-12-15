@@ -456,10 +456,10 @@ class Workspace:
     def graph(self):
         return self._cached("graph", lambda: build_graph(self.rules, self.converter.domains))
 
-    def migration(self, child_alerts: str = "both") -> migrate.Migration:
-        return self._cached("migration:" + child_alerts, lambda: migrate.run(
+    def migration(self, child_alerts: str = "both", sysmon_tags: bool = False) -> migrate.Migration:
+        return self._cached(f"migration:{child_alerts}:{sysmon_tags}", lambda: migrate.run(
             self.converter, self.rules, self.sigma, self.errors, target=self.converter.w5_target,
-            child_alerts=child_alerts))
+            child_alerts=child_alerts, sysmon_tags=sysmon_tags))
 
     def lint(self):
         return self._cached("lint", self._lint)
