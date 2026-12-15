@@ -101,7 +101,7 @@
   <section class="view fill" id="view-explore" aria-labelledby="h-explore" hidden>
     <header class="view-head">
       <div><h1 id="h-explore">Explore</h1>
-        <p class="lede">Which rule depends on which. Pick one to see what it affects.</p></div>
+        <p class="lede">Which rule depends on which. Click a rule for its details, or view its own tree.</p></div>
       <div class="actions">
         <label class="field"><span>Find</span>
           <input type="search" id="tree-filter" size="24" placeholder="id, text, group or technique"></label>
@@ -120,7 +120,18 @@
     <div class="explore">
       <aside id="domain-list" aria-label="Use-case domains"></aside>
       <div class="canvas-wrap">
-        <div class="canvas-note" id="tree-note"></div>
+        <div class="canvas-bar">
+          <div class="canvas-note" id="tree-note" aria-live="polite"></div>
+          <div class="canvas-tools">
+            <button class="btn small" id="flow-open" type="button">View rule tree</button>
+            <div class="zoom" role="group" aria-label="Zoom">
+              <button type="button" id="zoom-out" aria-label="Zoom out" data-tip="Zoom out, or Ctrl and the mouse wheel">&minus;</button>
+              <button type="button" id="zoom-reset" aria-label="Zoom 100%, reset" data-tip="Back to 100%">100%</button>
+              <button type="button" id="zoom-in" aria-label="Zoom in" data-tip="Zoom in, or Ctrl and the mouse wheel">+</button>
+              <button type="button" id="zoom-fit" data-tip="Fit the drawing to the box">Fit</button>
+            </div>
+          </div>
+        </div>
         <div class="canvas" id="canvas" tabindex="0" aria-label="Rule dependency tree"><svg id="tree"></svg></div>
       </div>
     </div>

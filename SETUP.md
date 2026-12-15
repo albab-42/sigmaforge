@@ -433,7 +433,7 @@ pip install --no-index --find-links ../wheels -r requirements.txt
 pip install --no-index -e .
 ```
 
-For Docker, `docker save sigmaforge:4.0.0rc4 | gzip > sigmaforge-image.tar.gz`
+For Docker, `docker save sigmaforge:4.0.0rc5 | gzip > sigmaforge-image.tar.gz`
 on the connected machine and `docker load < sigmaforge-image.tar.gz` on the
 isolated one.
 
@@ -447,7 +447,9 @@ install anything. Open the URL they give you and use the pages:
 - **Migrate** — what a ruleset keeps and loses on Wazuh 5.
 - **Convert** — paste a rule or drop a file, pick the formats, read the
   Dependencies section underneath the output.
-- **Explore** — the parent/child tree, grouped by use case. Click a rule to see
+- **Explore** — the parent/child tree, grouped by use case. Zoom with the buttons or Ctrl and the
+  mouse wheel, and drag to move. **View rule tree** shows one rule with its parents on the left and
+  its children on the right. Click a rule to see
   everything that depends on it.
 - **Check** — the linter, over a whole ruleset.
 - **Log test** — a raw log against the rules, to see what fires.

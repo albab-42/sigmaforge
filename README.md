@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.0rc4-00796d?style=flat-square" alt="version: 4.0.0rc4">
+  <img src="https://img.shields.io/badge/version-4.0.0rc5-00796d?style=flat-square" alt="version: 4.0.0rc5">
   <img src="https://img.shields.io/badge/tested%20on-Wazuh%205.0.0-00796d?style=flat-square" alt="tested on: Wazuh 5.0.0">
   <img src="https://img.shields.io/badge/python-3.10%2B-51605e?style=flat-square" alt="python: 3.10+">
   <img src="https://img.shields.io/badge/telemetry-none-51605e?style=flat-square" alt="telemetry: none">
@@ -67,7 +67,7 @@ instead. Without those tags the repaired rules load and stay silent.
 <table>
   <tr>
     <td width="50%" valign="top"><img src="docs/images/convert.png" alt="The Convert page with a Wazuh 4 rule and its Wazuh 5 version"><br><b>Convert</b><br>Paste one rule and get the result, with notes on what to check.</td>
-    <td width="50%" valign="top"><img src="docs/images/explore.png" alt="The Explore page with a rule, its parent and the rules that depend on it"><br><b>Explore</b><br>See which rule depends on which before you change one.</td>
+    <td width="50%" valign="top"><img src="docs/images/explore.png" alt="The Explore page showing one rule, with its parent on the left and its children on the right"><br><b>Explore</b><br>See which rule depends on which before you change one. Zoom in and out, or view one rule with its parents and children.</td>
   </tr>
   <tr>
     <td valign="top"><img src="docs/images/check.png" alt="The Check page with a rule that can never fire"><br><b>Check</b><br>Find mistakes that switch a detection off without an error.</td>

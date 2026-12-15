@@ -1,7 +1,7 @@
 services:
   sigmaforge:
     build: .
-    image: sigmaforge:4.0.0rc4
+    image: sigmaforge:4.0.0rc5
     container_name: sigmaforge
     restart: unless-stopped
     ports:

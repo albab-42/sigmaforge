@@ -5,12 +5,14 @@ import { $, $$, api, cached, clip, closeDrawer, drawerHead, esc, getMigration, h
 const W = 236, H = 46, GAP_X = 84, GAP_Y = 10, PAD = 24;
 const MAX_NODES = 600;      // past this the drawing is neither readable nor quick
 const OWN = "*own";        // not a domain name anyone can have
-const view = { domain: "", q: "", selected: "" };
+const FLOW_STEP = 30;      // rules shown per column before "more"
+const ZOOM = { min: 0.2, max: 3, step: 1.25 };
+const view = { domain: "", q: "", selected: "", flow: "", more: new Map(), zoom: 1, back: null };
 const isOwn = (n) => !n.external && !/^0\d{3}-.+\.xml$/.test(n.source);
 let graph = null;           // { nodes: Map, up: Map, down: Map, domains }
 let status = new Map();
 
-export function forget() { graph = null; status = new Map(); Object.assign(view, { domain: "", q: "", selected: "" }); $("#tree-filter").value = ""; }
+export function forget() { graph = null; status = new Map(); Object.assign(view, { domain: "", q: "", selected: "", zoom: 1 }); leaveFlow(); $("#tree-filter").value = ""; }
 
 export async function render(focus) {
   if (!loaded()) {
@@ -32,6 +34,7 @@ export async function render(focus) {
   }
   if (focus && graph.nodes.has(focus)) {
     Object.assign(view, { domain: "", q: "", selected: focus });
+    leaveFlow();
     $("#tree-filter").value = "";
   }
   domains();
@@ -81,6 +84,7 @@ function domains() {
   $$("#domain-list button").forEach((b) => b.addEventListener("click", () => {
     view.domain = b.dataset.domain;
     view.selected = "";
+    leaveFlow();
     closeDrawer();
     domains();
     draw();
@@ -113,14 +117,44 @@ function visible() {
   return { ids, found, of: hits.length };
 }
 
+/* ------------------------------------------------------------------ zoom */
+let full = { width: 0, height: 0 };
 function size(width, height) {
-  const svg = $("#tree");
-  svg.setAttribute("width", width);
-  svg.setAttribute("height", height);
+  full = { width, height };
+  $("#tree").setAttribute("viewBox", `0 0 ${width || 1} ${height || 1}`);
+  scale();
 }
+function scale() {
+  const svg = $("#tree");
+  svg.setAttribute("width", full.width * view.zoom);
+  svg.setAttribute("height", full.height * view.zoom);
+  const label = `${Math.round(view.zoom * 100)}%`;
+  $("#zoom-reset").textContent = label;
+  $("#zoom-reset").setAttribute("aria-label", `Zoom ${label}, reset`);
+  $("#zoom-out").disabled = view.zoom <= ZOOM.min;
+  $("#zoom-in").disabled = view.zoom >= ZOOM.max;
+}
+/* Keep the point at x, y (or the middle of the box) where it is on screen. */
+function zoomTo(value, x, y) {
+  const canvas = $("#canvas"), svg = $("#tree"), box = canvas.getBoundingClientRect();
+  const cx = x ?? box.left + canvas.clientWidth / 2, cy = y ?? box.top + canvas.clientHeight / 2;
+  const was = svg.getBoundingClientRect();
+  const px = (cx - was.left) / view.zoom, py = (cy - was.top) / view.zoom;
+  view.zoom = Math.min(ZOOM.max, Math.max(ZOOM.min, value));
+  scale();
+  const now = svg.getBoundingClientRect();
+  canvas.scrollLeft += now.left + px * view.zoom - cx;
+  canvas.scrollTop += now.top + py * view.zoom - cy;
+}
+const fitting = () => {
+  const canvas = $("#canvas");
+  return Math.min(1, (canvas.clientWidth - 2) / (full.width || 1), (canvas.clientHeight - 2) / (full.height || 1));
+};
 
 function draw() {
+  if (view.flow) { drawFlow(); return; }
   const svg = $("#tree");
+  svg.classList.remove("flow");
   const shown = visible();
   note(shown);
   svg.classList.remove("focus");
@@ -156,20 +190,137 @@ function draw() {
     return `<path class="edge ${e.kind.startsWith("trigger") ? "trigger" : ""}" data-a="${esc(e.source)}" data-b="${esc(e.target)}"
       d="M${x1} ${a.y}H${mid}V${b.y}H${b.x}"/>`;
   });
-  const boxes = [...at].map(([id, p]) => {
-    const n = graph.nodes.get(id);
-    const top = p.y - H / 2;
-    const word = n.external ? "not loaded" : `level ${n.level}${status.has(id) ? `, ${STATUS[status.get(id)].word.toLowerCase()}` : ""}`;
-    return `<g class="node${n.external ? " external" : ""}" data-id="${esc(id)}" tabindex="0" role="button"
-        aria-label="${esc(`Rule ${id}, ${word}: ${n.label}`)}" ${n.label.length > 34 ? `data-tip="${esc(n.label)}"` : ""}>
-      <rect class="box" x="${p.x}" y="${top}" width="${W}" height="${H}" rx="5"/>
-      <rect class="tone-${tone(n)}" x="${p.x + 8}" y="${top + 8}" width="4" height="${H - 16}" rx="2"/>
-      <text class="id" x="${p.x + 20}" y="${top + 19}">${esc(clip(id, 26))}</text>
-      <text class="meta" x="${p.x + W - 10}" y="${top + 19}" text-anchor="end">${n.external ? "" : `L${n.level}`}</text>
-      <text x="${p.x + 20}" y="${top + 36}">${esc(clip(n.external ? "Not in the loaded rules" : n.label, 34))}</text></g>`;
-  });
-  svg.innerHTML = lines.join("") + boxes.join("");
+  svg.innerHTML = lines.join("") + [...at].map(([id, p]) => box(id, p)).join("");
   if (view.selected) focusOn(view.selected);
+}
+
+function box(id, p) {
+  const n = graph.nodes.get(id);
+  const top = p.y - H / 2;
+  const word = n.external ? "not loaded" : `level ${n.level}${status.has(id) ? `, ${STATUS[status.get(id)].word.toLowerCase()}` : ""}`;
+  return `<g class="node${n.external ? " external" : ""}${view.flow === id ? " centre" : ""}" data-id="${esc(id)}" tabindex="0" role="button"
+      aria-label="${esc(`Rule ${id}, ${word}: ${n.label}`)}" ${n.label.length > 34 ? `data-tip="${esc(n.label)}"` : ""}>
+    <rect class="box" x="${p.x}" y="${top}" width="${W}" height="${H}" rx="5"/>
+    <rect class="tone-${tone(n)}" x="${p.x + 8}" y="${top + 8}" width="4" height="${H - 16}" rx="2"/>
+    <text class="id" x="${p.x + 20}" y="${top + 19}">${esc(clip(id, 26))}</text>
+    <text class="meta" x="${p.x + W - 10}" y="${top + 19}" text-anchor="end">${n.external ? "" : `L${n.level}`}</text>
+    <text x="${p.x + 20}" y="${top + 36}">${esc(clip(n.external ? "Not in the loaded rules" : n.label, 34))}</text></g>`;
+}
+
+/* ------------------------------------------------- one rule, its parents and its children */
+function openFlow(id) {
+  if (!id) { toast("Click a rule in the tree first, then view its tree."); return; }
+  const canvas = $("#canvas");
+  if (!view.flow) view.back = { zoom: view.zoom, left: canvas.scrollLeft, top: canvas.scrollTop };
+  Object.assign(view, { flow: id, more: new Map() });
+  closeDrawer();
+  view.selected = id;          // closing the drawer lets go of the rule
+  view.zoom = 1;
+  draw();
+  view.zoom = Math.max(0.85, fitting());
+  scale();
+  centre(id);
+  canvas.focus({ preventScroll: true });
+}
+
+function leaveFlow() {
+  if (view.back) view.zoom = view.back.zoom;
+  Object.assign(view, { flow: "", back: null, more: new Map() });
+}
+
+function closeFlow() {
+  const back = view.back, id = view.flow;
+  closeDrawer();
+  leaveFlow();
+  view.selected = view.domain || view.q || graph.nodes.size <= MAX_NODES ? id : "";
+  draw();
+  if (back) $("#canvas").scrollTo(back.left, back.top);
+}
+
+/* How many steps each rule is from the start, by the longest way, so every line runs left to right. */
+function steps(start, links) {
+  const members = reach([start], links), depth = new Map([[start, 0]]), order = [], mark = new Map();
+  const visit = (id) => {
+    mark.set(id, 1);
+    for (const next of links.get(id) || []) if (!mark.has(next)) visit(next);
+    order.push(id);
+  };
+  visit(start);
+  const rank = new Map(order.map((id, n) => [id, n]));
+  for (const id of order.reverse()) for (const next of links.get(id) || []) {
+    if (rank.get(next) < rank.get(id)) depth.set(next, Math.max(depth.get(next) || 0, depth.get(id) + 1));   // else: a loop
+  }
+  depth.delete(start);
+  return { depth, total: members.size - 1 };
+}
+
+function drawFlow() {
+  const svg = $("#tree"), id = view.flow;
+  const byId = (a, b) => a.localeCompare(b, "en", { numeric: true });
+  const columns = new Map([[0, [id]]]), hidden = new Map(), drawn = new Set([id]), lines = [];
+  const totals = [[-1, graph.up, graph.down], [1, graph.down, graph.up]].map(([side, away, home]) => {
+    const { depth, total } = steps(id, away);
+    const row = new Map([[id, 0]]), shown = new Set([id]);
+    for (let n = 1; n <= Math.max(0, ...depth.values()); n += 1) {
+      const near = (c) => (home.get(c) || []).filter((h) => shown.has(h));
+      const place = (c) => { const at = near(c).map((h) => row.get(h)); return at.reduce((a, b) => a + b, 0) / at.length; };
+      const list = [...depth].filter(([c, d]) => d === n && near(c).length).map(([c]) => [c, place(c)])
+        .sort((a, b) => a[1] - b[1] || byId(a[0], b[0])).map(([c]) => c);
+      if (!list.length) continue;
+      const limit = view.more.get(side * n) || FLOW_STEP;
+      const kept = list.length > limit + 1 ? list.slice(0, limit) : list;
+      if (kept.length < list.length) hidden.set(side * n, list.length - kept.length);
+      kept.forEach((c, i) => { shown.add(c); drawn.add(c); row.set(c, i - (kept.length - 1) / 2); });
+      columns.set(side * n, kept);
+    }
+    graph.edges.forEach((e) => {
+      const [far, close] = side < 0 ? [e.source, e.target] : [e.target, e.source];
+      if (shown.has(far) && shown.has(close) && (depth.get(far) || 0) > (depth.get(close) || 0)) lines.push(e);
+    });
+    return total;
+  });
+
+  const keys = [...columns.keys()].sort((a, b) => a - b), head = 30;
+  const tall = Math.max(...keys.map((k) => columns.get(k).length + (hidden.has(k) ? 1 : 0)));
+  const height = PAD * 2 + head + tall * (H + GAP_Y) - GAP_Y, middle = PAD + head + (height - PAD * 2 - head) / 2;
+  const at = new Map(), extra = [], heads = [];
+  keys.forEach((k, i) => {
+    const list = columns.get(k), count = list.length + (hidden.has(k) ? 1 : 0);
+    const x = PAD + i * (W + GAP_X), first = middle - ((count - 1) * (H + GAP_Y)) / 2;
+    list.forEach((c, n) => at.set(c, { x, y: first + n * (H + GAP_Y) }));
+    const word = k === 0 ? "Selected rule" : k === -1 ? "Parents" : k === 1 ? "Children" : `${Math.abs(k)} levels ${k < 0 ? "up" : "down"}`;
+    heads.push(`<text class="head" x="${x}" y="${first - H / 2 - 12}">${word}${k ? ` (${num(list.length + (hidden.get(k) || 0))})` : ""}</text>`);
+    if (hidden.has(k)) {
+      const y = first + list.length * (H + GAP_Y) - H / 2, step = Math.min(200, hidden.get(k));
+      extra.push(`<g class="more" data-more="${k}" tabindex="0" role="button" aria-label="Show ${step} more rules in this column">
+        <rect class="box" x="${x}" y="${y}" width="${W}" height="${H}" rx="5"/>
+        <text x="${x + W / 2}" y="${y + H / 2 + 4}" text-anchor="middle">Show ${num(step)} more${step < hidden.get(k) ? ` of ${num(hidden.get(k))}` : ""}</text></g>`);
+    }
+  });
+
+  svg.classList.add("flow");
+  svg.classList.remove("focus");
+  size(PAD * 2 + keys.length * (W + GAP_X) - GAP_X, height);
+  svg.innerHTML = `<defs><marker id="tip-end" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 8 4 0 8z"/></marker></defs>`
+    + lines.map((e) => {
+      const a = at.get(e.source), b = at.get(e.target), x1 = a.x + W, x2 = b.x - 2;
+      const bend = GAP_X / 2;
+      return `<path class="edge ${e.kind.startsWith("trigger") ? "trigger" : ""}" data-a="${esc(e.source)}" data-b="${esc(e.target)}"
+        marker-end="url(#tip-end)" d="M${x1} ${a.y}C${x1 + bend} ${a.y} ${x2 - bend} ${b.y} ${x2} ${b.y}"/>`;
+    }).join("") + heads.join("") + [...at].map(([c, p]) => box(c, p)).join("") + extra.join("");
+
+  const counts = lines.some((e) => e.kind.startsWith("trigger"));
+  const [before, after] = totals;
+  note({ ids: drawn, flow: `Rule ${id}: ${before ? `${plural(before, "rule")} above it` : "no parent"}, ${after ? `${plural(after, "rule")} below it` : "no children"}.`, counts });
+  if (view.selected && view.selected !== id) focusOn(view.selected);
+}
+
+function centre(id) {
+  const on = $$("#tree .node").find((g) => g.dataset.id === id);
+  if (!on) return;
+  const canvas = $("#canvas"), box = canvas.getBoundingClientRect(), b = on.getBoundingClientRect();
+  canvas.scrollLeft += b.left + b.width / 2 - box.left - canvas.clientWidth / 2;
+  canvas.scrollTop += b.top + b.height / 2 - box.top - canvas.clientHeight / 2;
 }
 
 function note(shown) {
@@ -178,13 +329,17 @@ function note(shown) {
     ? [["l0", "Level 0"], ["l1", "1 to 6"], ["l2", "7 to 9"], ["l3", "10 to 12"], ["l4", "13 and up"]]
     : ["converted", "todo", "gap", "defect", "silent"].map((k) => [k, STATUS[k].word]);
   let text;
-  if (!shown.ids.size) text = "No rule matches.";
+  if (shown.flow) text = shown.flow;
+  else if (!shown.ids.size) text = view.domain ? "No rule matches in this list." : "No rule matches.";
   else if (shown.family) text = `Rule ${view.selected} and everything connected to it.`;
   else if (shown.found < shown.of) text = `Showing ${num(shown.found)} of ${num(shown.of)} rules. Search or pick a domain to see the others.`;
   else text = `${plural(shown.found, "rule")}${shown.ids.size > shown.found ? `, with ${plural(shown.ids.size - shown.found, "parent")}` : ""}.`;
-  $("#tree-note").innerHTML = `<span>${esc(text)}</span>
+  $("#tree-note").innerHTML = `${shown.flow ? `<button class="btn small" type="button" id="flow-back">&larr; All rules</button>` : ""}<span>${esc(text)}</span>
+    ${!shown.flow && !shown.ids.size && view.domain ? `<button class="link" type="button" id="search-all">Search all rules</button>` : ""}
     ${shown.family ? `<button class="link" type="button" id="all-nodes">Show all rules</button>` : ""}<span class="push"></span>
-    <ul class="legend">${names.filter(([k]) => used.has(k)).map(([k, w]) => `<li><i class="swatch fill-${k}"></i>${w}</li>`).join("")}</ul>`;
+    <ul class="legend">${names.filter(([k]) => used.has(k)).map(([k, w]) => `<li><i class="swatch fill-${k}"></i>${w}</li>`).join("")}${shown.counts ? `<li><i class="dash"></i>Counts its alerts</li>` : ""}</ul>`;
+  if ($("#search-all")) $("#search-all").addEventListener("click", () => { view.domain = ""; domains(); draw(); });
+  if ($("#flow-back")) $("#flow-back").addEventListener("click", closeFlow);
   if ($("#all-nodes")) $("#all-nodes").addEventListener("click", () => { view.selected = ""; closeDrawer(); draw(); });
 }
 
@@ -206,16 +361,18 @@ function focusOn(id) {
 function reveal(id) {
   const on = $$("#tree .node").find((g) => g.dataset.id === id);
   if (!on) return;
-  const canvas = $("#canvas"), box = on.getBBox();
-  const x = box.x - canvas.scrollLeft, y = box.y - canvas.scrollTop;
-  if (x < 0 || y < 0 || x + box.width > canvas.clientWidth - 40 || y + box.height > canvas.clientHeight - 20) {
-    canvas.scrollTo(Math.max(0, box.x - 60), Math.max(0, box.y - canvas.clientHeight / 2));
+  const canvas = $("#canvas"), frame = canvas.getBoundingClientRect(), b = on.getBoundingClientRect();
+  const x = b.left - frame.left, y = b.top - frame.top;
+  if (x < 0 || y < 0 || x + b.width > canvas.clientWidth - 40 || y + b.height > canvas.clientHeight - 20) {
+    canvas.scrollLeft += x - 60;
+    canvas.scrollTop += y - canvas.clientHeight / 2;
   }
 }
 
 async function select(id) {
   view.selected = id;
   let on = focusOn(id);
+  if (!on && view.flow) { openFlow(id); on = focusOn(id); }
   if (!on) { view.domain = ""; view.q = ""; $("#tree-filter").value = ""; domains(); draw(); on = focusOn(id); }
   if (on) reveal(id);
   const closed = () => { if (view.selected === id) { view.selected = ""; if (graph) focusOn(""); } };
@@ -230,6 +387,7 @@ async function select(id) {
     if (view.selected !== id) return;
     const el = openDrawer(details(rule), { closed, beside: true });
     reveal(id);
+    $("button[data-flow]", el).addEventListener("click", () => openFlow(id));
     $$("button[data-go]", el).forEach((b) => b.addEventListener("click", () => select(b.dataset.go)));
   } catch (error) { toast(error.message, true); }
 }
@@ -244,6 +402,8 @@ function details(rule) {
   const c = rule.correlation;
   return `${drawerHead(rule.description || `Rule ${rule.id}`,
     `Rule ${esc(rule.id)}, level ${esc(rule.level)}, ${esc(rule.source)}${rule.line ? ` line ${rule.line}` : ""}`)}
+    ${view.flow === rule.id ? `<span data-flow hidden></span>`
+      : `<section><button class="btn" type="button" data-flow>View rule tree</button></section>`}
     ${status.has(rule.id) ? `<section><h3>In Wazuh 5</h3>${statusTag(status.get(rule.id))}</section>` : ""}
     <section><h3>Conditions</h3>${rule.decoder ? `<div class="cond"><em>decoded as</em> ${esc(rule.decoder)}</div>` : ""}${rule.conditions.length || rule.decoder
       ? rule.conditions.map((m) => `<div class="cond"><em>${m.negate ? "not " : ""}</em>${esc(m.field === "_keyword" ? "log text" : m.field)}
@@ -264,10 +424,63 @@ function details(rule) {
     ${rule.xml ? `<section><h3>Source</h3><pre class="code block" tabindex="0">${highlight(rule.xml)}</pre></section>` : ""}`;
 }
 
-$("#tree").addEventListener("click", (e) => { const g = e.target.closest(".node"); if (g) select(g.dataset.id); });
+function pick(target) {
+  const g = target.closest(".node"), more = target.closest(".more");
+  if (g) select(g.dataset.id);
+  if (more) {
+    const k = Number(more.dataset.more), canvas = $("#canvas"), top = canvas.scrollTop;
+    view.more.set(k, (view.more.get(k) || FLOW_STEP) + 200);
+    draw();
+    canvas.scrollTop = top;
+  }
+  return Boolean(g || more);
+}
+$("#canvas").addEventListener("click", (e) => {
+  if (dragged || pick(e.target) || !graph || !$("#drawer").hidden) return;
+  view.selected = "";          // a click beside the rules lets go of the highlighted one
+  focusOn("");
+});
+$("#flow-open").addEventListener("click", () => { if (graph) openFlow(view.selected); else toast("Load rules first.", true); });
+$("#zoom-in").addEventListener("click", () => zoomTo(view.zoom * ZOOM.step));
+$("#zoom-out").addEventListener("click", () => zoomTo(view.zoom / ZOOM.step));
+$("#zoom-reset").addEventListener("click", () => zoomTo(1));
+$("#zoom-fit").addEventListener("click", () => { zoomTo(fitting()); if (view.flow) centre(view.flow); });
+
+const canvas = $("#canvas");
+canvas.addEventListener("wheel", (e) => {
+  if (!e.ctrlKey && !e.metaKey) return;        // a plain wheel scrolls; pinching a touchpad sends ctrlKey
+  e.preventDefault();
+  zoomTo(view.zoom * Math.exp(-Math.max(-100, Math.min(100, e.deltaY)) * 0.0022), e.clientX, e.clientY);
+}, { passive: false });
+canvas.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "+" || e.key === "=") zoomTo(view.zoom * ZOOM.step);
+  else if (e.key === "-") zoomTo(view.zoom / ZOOM.step);
+  else if (e.key === "0") zoomTo(1);
+  else return;
+  e.preventDefault();
+});
+/* Drag the drawing with the mouse. Touch already scrolls the box. */
+let drag = null, dragged = false;
+canvas.addEventListener("pointerdown", (e) => {
+  dragged = false;
+  const inside = e.offsetX < canvas.clientWidth && e.offsetY < canvas.clientHeight;
+  if (e.pointerType === "mouse" && e.button === 0 && (e.target !== canvas || inside)) {
+    drag = { x: e.clientX, y: e.clientY, left: canvas.scrollLeft, top: canvas.scrollTop };
+  }
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (!dragged && Math.hypot(dx, dy) < 5) return;
+  if (!dragged) { dragged = true; canvas.setPointerCapture(e.pointerId); canvas.classList.add("dragging"); }
+  canvas.scrollTo(drag.left - dx, drag.top - dy);
+});
+for (const name of ["pointerup", "pointercancel"]) {
+  canvas.addEventListener(name, () => { drag = null; canvas.classList.remove("dragging"); });
+}
 $("#tree").addEventListener("keydown", (e) => {
-  const g = e.target.closest(".node");
-  if (g && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); select(g.dataset.id); }
+  if ((e.key === "Enter" || e.key === " ") && pick(e.target)) e.preventDefault();
 });
 let timer;
 $("#tree-filter").addEventListener("input", (e) => {
@@ -275,6 +488,7 @@ $("#tree-filter").addEventListener("input", (e) => {
   timer = setTimeout(() => {
     view.q = e.target.value.trim().toLowerCase();
     view.selected = "";
+    leaveFlow();
     if (graph) { closeDrawer(); draw(); $("#canvas").scrollTo(0, 0); }
   }, 150);
 });
