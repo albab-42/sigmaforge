@@ -340,6 +340,9 @@ or the rule is stored where no detector reads it.
 
 | Code | Meaning |
 |---|---|
+| `ATTACK-ID-RETIRED` | The rule names a technique ATT&CK has replaced. Its successor was written. |
+| `ATTACK-TACTIC-SPLIT` | Defense Evasion no longer exists. The rule's own techniques decided between Stealth and Defense Impairment. |
+| `ATTACK-TACTIC-UNRESOLVED` | Defense Evasion no longer exists and the rule's techniques do not say what replaces it. No tactic was written: choose one. |
 | `CASE-ENUMERATED` | Every upper and lower case spelling is listed, because the value holds a `/`. Exact. |
 | `CASE-LITERAL` | Matching is case-sensitive because you chose `--case literal`. |
 | `CASE-VARIANTS` | A long value with a `/`: only the original, lower and upper case spellings match. Confirm that is enough. |

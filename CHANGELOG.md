@@ -2,6 +2,15 @@
 
 Each version below has a Git tag. Version 2 was never archived, so it has no tag.
 
+## 4.0.0rc6 (2026-12-15)
+
+- **ATT&CK coverage**, a new page opened from Migrate and a command, `tools/coverage.py`. It shows which published ATT&CK
+  analytics your converted rules can observe. What tags claim, what rule logic reads and what your telemetry holds stay three
+  separate answers. Also writes ATT&CK Navigator layers and CSV.
+- ATT&CK tables updated to version 20.1. Rules tagged Defense Evasion got a tactic that no longer exists; they now get Stealth
+  or Defense Impairment from their own techniques, and a note when those do not decide it.
+- Technique ids that ATT&CK has retired are replaced by their successors, with a note.
+
 ## 4.0.0rc5 (2026-12-15)
 
 - Explore has zoom: buttons, Ctrl and the mouse wheel, or fit to the box. Drag to move around.

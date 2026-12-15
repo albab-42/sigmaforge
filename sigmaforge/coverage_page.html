@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="/*POLICY*/">
+<title>ATT&amp;CK use-case coverage</title>
+<style>
+/*TOKENS*/
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--ui); }
+.page { max-width: 1680px; margin: 0 auto; padding: 24px 24px 48px; display: grid; gap: 24px; grid-template-columns: minmax(0, 1fr); }
+h1, h2, h3, p, ul, dl, dd { margin: 0; padding: 0; }
+ul { list-style: none; }
+h1 { font-size: 24px; line-height: 1.25; font-weight: 650; letter-spacing: -.01em; }
+h2 { font-size: 16px; font-weight: 650; }
+h3 { font-size: 13px; font-weight: 650; }
+.mono { font-family: var(--mono); font-size: .93em; }
+.muted { color: var(--text-2); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button, select, input { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 6px; padding: 6px 10px; }
+button { cursor: pointer; }
+.panel p button { margin: 2px; }
+button:hover { background: var(--accent-soft); }
+header { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: end; justify-content: space-between; }
+.layers { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; display: grid; gap: 8px; align-content: start; }
+.fig { font-size: 30px; line-height: 1.1; font-weight: 650; font-variant-numeric: tabular-nums; }
+.fig small { font-size: 15px; font-weight: 400; color: var(--text-2); }
+.panel dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin-top: 4px; }
+.panel dt { font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
+.read { border-left: 3px solid var(--todo); padding: 2px 0 2px 16px; columns: 2; column-gap: 40px; }
+.read p { break-inside: avoid; margin-bottom: 4px; }
+.bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
+.bar label { display: inline-flex; gap: 6px; align-items: center; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--text-2); }
+.legend span { display: inline-flex; gap: 6px; align-items: center; }
+.sw { width: 22px; height: 14px; border-radius: 3px; border: 1px solid var(--line-strong); background: var(--surface); }
+.scroll { overflow-x: auto; }
+.matrix { display: grid; grid-template-columns: repeat(15, minmax(124px, 1fr)); gap: 6px; min-width: 1940px; align-items: start; }
+.col { display: grid; gap: 4px; }
+.col > h3 { min-height: 56px; line-height: 1.25; }
+.col > h3 span { display: block; font-weight: 400; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.cell { text-align: left; padding: 5px 7px; border-radius: 5px; border: 1px solid var(--line); background: var(--surface); font-size: 12px; line-height: 1.3; width: 100%; display: grid; gap: 1px; }
+.cell.sub { margin-left: 10px; width: calc(100% - 10px); }
+.cell b { font-weight: 500; overflow-wrap: anywhere; }
+.cell i { font-style: normal; font-variant-numeric: tabular-nums; font-size: 11px; opacity: .85; }
+.c1 { --f: var(--l1); --ink: #0b1a2b; } .c2 { --f: var(--l2); --ink: #0b1a2b; } .c3 { --f: var(--l3); --ink: #fff; } .c4 { --f: var(--l4); --ink: #fff; }
+:root[data-dark] .c1 { --ink: #fff; } :root[data-dark] .c2 { --ink: #fff; } :root[data-dark] .c3, :root[data-dark] .c4 { --ink: #0b1a2b; }
+.proven { background: var(--f); color: var(--ink); border-color: var(--f); }
+.unproven { background: repeating-linear-gradient(135deg, var(--f) 0 3px, var(--surface) 3px 8px); border-color: var(--f); border-width: 2px; }
+.unproven > * { background: var(--surface); justify-self: start; padding: 0 3px; border-radius: 2px; }
+.out { background: var(--line); color: var(--text-2); border-color: transparent; }
+.review { border-color: var(--todo); border-width: 2px; }
+.cell[aria-pressed="true"] { outline: 3px solid var(--accent); outline-offset: 1px; }
+.cell:hover { filter: none; box-shadow: 0 0 0 2px var(--accent); }
+.two { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.analytic { border-top: 1px solid var(--line); padding: 12px 0; display: grid; gap: 6px; max-width: 120ch; }
+.tag { display: inline-block; border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 6px; font-size: 12px; white-space: nowrap; }
+.tag.ok { border-color: var(--l3); } .tag.todo { border-color: var(--todo); } .tag.no { border-style: dashed; }
+table { border-collapse: collapse; width: 100%; min-width: 900px; }
+th, td { text-align: left; vertical-align: top; padding: 7px 12px 7px 0; border-bottom: 1px solid var(--line); }
+th { font-weight: 650; white-space: nowrap; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+td button { padding: 0; border: 0; background: none; color: var(--accent); text-align: left; }
+td button:hover { background: none; text-decoration: underline; }
+.why { max-width: 70ch; }
+footer { color: var(--text-2); font-size: 12px; max-width: 120ch; }
+@media (max-width: 900px) { .layers { grid-template-columns: minmax(0, 1fr); } .page { padding: 16px; } .read { columns: 1; } }
+@media print { .bar, #theme { display: none; } }
+</style>
+</head>
+<body>
+<div class="page">
+<header>
+  <div><h1>ATT&amp;CK use-case coverage</h1><p class="muted" id="scope"></p></div>
+  <button id="theme" type="button">Dark or light</button>
+</header>
+<section class="layers" id="layers" aria-label="Three separate answers"></section>
+<section class="read" id="read" aria-label="How to read this"></section>
+<section class="two" aria-labelledby="mh">
+  <h2 id="mh">What the rules observe, by tactic</h2>
+  <div class="bar">
+    <label>Rules <select id="origin"><option value="">all</option><option value="own">your own</option><option value="stock">Wazuh stock</option></select></label>
+    <label>Platform <select id="platform"><option value="">all in scope</option></select></label>
+    <label><input type="checkbox" id="fired"> only rules that have fired on real telemetry</label>
+    <label><input type="checkbox" id="subs"> show sub-techniques</label>
+    <label>Find <input id="find" type="search" placeholder="T1059 or PowerShell" size="22"></label>
+  </div>
+  <div class="legend" id="legend"></div>
+  <p class="muted" id="mnote" aria-live="polite"></p>
+  <div class="scroll" tabindex="0" role="region" aria-label="ATT&amp;CK matrix"><div class="matrix" id="matrix"></div></div>
+</section>
+<section class="panel" id="detail" aria-live="polite" tabindex="-1" hidden></section>
+<section class="two" aria-labelledby="gh">
+  <h2 id="gh">Gaps, most urgent first</h2>
+  <div class="bar">
+    <label>Show <select id="kind">
+      <option value="rule_gap">Rule gaps: telemetry exists, no rule</option><option value="review">Waiting for a check by hand</option>
+      <option value="telemetry_gap">Telemetry gaps: nothing collected</option><option value="unknown">Unknown: log source not mapped</option></select></label>
+    <button type="button" id="csv">Save this list as CSV</button><button type="button" id="json">Save this page's data as JSON</button>
+  </div>
+  <p class="muted" id="gnote"></p>
+  <div class="scroll"><table><thead><tr><th class="n">Priority</th><th>Technique</th><th>Platform</th><th class="n">Groups</th><th class="n">Tactic weight</th><th>Why it is a gap</th></tr></thead><tbody id="gaps"></tbody></table></div>
+  <div><button type="button" id="more">Show more</button></div>
+</section>
+<section class="two" aria-labelledby="ch">
+  <h2 id="ch">Claims the logic does not back</h2>
+  <p class="muted" id="cnote"></p>
+  <div class="scroll"><table><thead><tr><th>Rule</th><th>Title</th><th>Claims</th><th>Why</th></tr></thead><tbody id="claims"></tbody></table></div>
+  <div><button type="button" id="moreclaims">Show all</button></div>
+</section>
+<section class="two" aria-labelledby="uh"><h2 id="uh">Log sources not in the map</h2><p class="muted" id="unmapped"></p></section>
+<footer id="notice"></footer>
+</div>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = (id) => document.getElementById(id);
+// Titles come from rule files: always text, never markup.
+const el = (tag, cls, ...kids) => { const n = document.createElement(tag); if (cls) n.className = cls; for (const k of kids) if (k != null) n.append(k); return n; };
+const T = D.totals, pct = (n, d) => d ? `${Math.round(1000 * n / d) / 10}%` : "no data";
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const byId = new Map(D.techniques.map((t) => [t.id, t]));
+const view = { origin: "", platform: "", fired: false, subs: false, find: "", kind: "rule_gap", shown: 40, pick: null };
+
+/* ---- scoring under the current filters; the same rules as sigmaforge/coverage.py ---- */
+const counts = (r) => r.tier >= 3 && r.live && (!view.origin || D.rules[r.id].origin === view.origin) && (!view.fired || r.tier === 4);
+const scoped = (t) => t.analytics.filter((a) => a.in_scope && (!view.platform || a.platforms.includes(view.platform)));
+const tally = (rows) => {
+  const gap = rows.filter((a) => a.status === "telemetry_gap").length, hit = rows.filter((a) => a.status !== "telemetry_gap" && a.rules.some(counts));
+  return { total: rows.length, gap, of: rows.length - gap, sat: hit.length, proven: hit.filter((a) => a.rules.some((r) => counts(r) && r.tier === 4)).length,
+    review: rows.filter((a) => a.review).length };
+};
+
+/* ---- header ---- */
+$("scope").textContent = `ATT&CK ${D.scope.attack_version}. Scope: ${D.scope.platforms.join(", ")}. Built from ${plural(T.rules, "converted Wazuh 5 rule")}.`;
+const panel = (title, big, small, text, rows) => el("div", "panel", el("h2", "", title), el("p", "fig", big, " ", el("small", "", small)), el("p", "muted", text),
+  el("dl", "", ...rows.flatMap(([n, what]) => [el("dt", "", String(n)), el("dd", "", what)])));
+const feasible = T.analytics_total - T.telemetry_gap;
+$("layers").append(
+  panel("1. Claimed by tag", String(T.techniques_claimed), `of ${T.techniques_in_scope} techniques in scope`, "Someone wrote the technique on a rule. Nothing here is checked.",
+    [[T.rules_claiming, `of ${T.rules} rules carry a technique tag`], [T.rules_mistagged, "of those claim something ATT&CK's analytics do not back with the events the rule reads"]]),
+  panel("2. Observed by rule logic", pct(T.satisfied, feasible), `${T.satisfied} of ${feasible} analytics`, !D.scope.telemetry_sample ? "Every analytic in scope is counted, whether you collect its events or not." : `Out of ${T.analytics_total} analytics in scope, less ${T.telemetry_gap} without telemetry. Counting those too: ${pct(T.satisfied + T.satisfied_without_telemetry, T.analytics_total)} of ${T.analytics_total}.`,
+    [...(D.scope.evidence_rules ? [[T.validated, "of these have fired on real telemetry"]] : []), [T.satisfied - T.validated, D.scope.evidence_stale ? `have not been shown to fire as they are now (${plural(D.scope.evidence_stale, "rule")} changed since the test)` : "have not been shown to fire"], [T.needs_review, "more have a rule that claims them and needs a check by hand"]]),
+  !D.scope.telemetry_sample ? el("div", "panel", el("h2", "", "3. Telemetry"), el("p", "fig", "Not measured"),
+    el("p", "muted", "No telemetry sample was given, so a gap here may be a missing rule or a log source you do not collect. tools/coverage.py reads a sample and tells them apart."),
+    el("p", "muted", "The scope is the platforms your rules read.")) :
+  panel("3. Telemetry", String(T.rule_gap), "analytics where no rule is shown to cover it", "Events are collected, so this is detection work: write a rule, or check the one that claims it.",
+    [[T.telemetry_gap, "where nothing is collected: ask for the log source"], [T.unknown, "unknown: the log source is not in the map (counted as not covered)"], [T.event_not_in_sample, "where the source is collected but the sample does not hold the event"]]));
+for (const line of [
+  "100% is not the goal. Each percentage states what it is measured against; what was left out is named beside it.",
+  "Only rules converted to Wazuh 5 are counted. What Wazuh 4 detects today through rules that did not convert is not in these numbers.",
+  "ATT&CK publishes one analytic per technique and platform, as a baseline. Satisfying it does not mean the technique is done.",
+  "Hatched means a rule exists but was never shown to fire. Do not count it like a solid cell, and do not set targets on these numbers: weak rules would meet them.",
+  `Numbers from another ATT&CK version cannot be compared with these. Version 19 replaced Defense Evasion with Stealth and Defense Impairment.`]) $("read").append(el("p", "", line));
+
+/* ---- matrix ---- */
+for (const p of D.scope.platforms) $("platform").append(new Option(p, p));
+const legend = (cls, text) => el("span", "", el("i", "sw " + cls), text);
+$("legend").append(legend("", "0%"), legend("proven c1", "up to 25%"), legend("proven c2", "up to 50%"), legend("proven c3", "up to 75%"), legend("proven c4", "over 75%"),
+  legend("unproven c3", "satisfied, never shown to fire"), legend("review", "claimed, needs a check by hand"), legend("out", "out of scope or no telemetry"));
+const children = new Map();
+for (const t of D.techniques) if (t.parent) children.set(t.parent, [...(children.get(t.parent) || []), t]);
+const shade = (n) => {
+  if (!n.of) return "out";
+  if (!n.sat) return n.review ? "review" : "";
+  const p = n.sat / n.of;
+  return `${n.proven ? "proven" : "unproven"} c${p <= .25 ? 1 : p <= .5 ? 2 : p <= .75 ? 3 : 4}`;
+};
+const cell = (t, rows, sub) => {
+  const n = tally(rows), b = el("button", `cell ${sub ? "sub " : ""}${shade(n)}`, el("b", "", t.name), el("i", "", n.total ? (n.of ? `${n.sat} of ${n.of}` : "no telemetry") : "out of scope"));
+  b.type = "button"; b.dataset.id = t.id; b.setAttribute("aria-pressed", String(view.pick === t.id));
+  b.title = `${t.id} ${t.name}\n${n.sat} of ${n.of} analytics satisfied, ${n.proven} fired on real telemetry${n.gap ? `, ${n.gap} without telemetry` : ""}${n.review ? `\n${n.review} waiting for a check by hand` : ""}`;
+  b.onclick = () => pick(t.id);
+  return b;
+};
+const matches = (t) => !view.find || `${t.id} ${t.name}`.toLowerCase().includes(view.find);
+function matrix() {
+  const all = tally(D.techniques.flatMap(scoped));
+  $("mnote").textContent = `${all.sat} of ${all.of} analytics satisfied with these filters (${pct(all.sat, all.of)}), ${all.proven} of them fired on real telemetry. ` +
+    (view.subs ? "Each cell counts its own analytics." : "Each cell counts the technique and its sub-techniques.");
+  $("matrix").replaceChildren(...Object.entries(D.tactics).map(([key, tac]) => {
+    const here = D.techniques.filter((t) => t.tactics.includes(key)), n = tally(here.flatMap(scoped));
+    const col = el("div", "col", el("h3", "", tac.name, el("span", "", `${n.sat} of ${n.of}`)));
+    for (const t of here.filter((x) => !x.parent || !here.some((p) => p.id === x.parent)).sort((a, b) => a.name.localeCompare(b.name))) {
+      const subs = (children.get(t.id) || []).filter((s) => s.tactics.includes(key));
+      const shown = [t, ...subs].filter(matches);
+      if (!shown.length) continue;
+      if (view.subs) { for (const x of shown) col.append(cell(x, scoped(x), Boolean(x.parent))); }
+      else col.append(cell(t, [t, ...subs].flatMap(scoped), false));
+    }
+    return col;
+  }));
+}
+
+/* ---- drill-down ---- */
+const STATUS = { satisfied: ["ok", "Satisfied"], rule_gap: ["todo", "Rule gap"], telemetry_gap: ["no", "Telemetry gap"], unknown: ["no", "Unknown"], out_of_scope: ["no", "Out of scope"] };
+const TIER = ["tag only", "right log source", "right events", "looks for the behaviour", "fired on real telemetry"];
+const SEEN = { yes: "collected", no: "not collected", unseen: "collected, event not in sample", unknown: "no sample", unmapped: "not in the map" };
+function analytic(a) {
+  const [cls, word] = STATUS[a.status], sources = el("ul", "muted");
+  for (const s of a.log_sources) sources.append(el("li", "", el("span", "mono", s.name), ` ${s.channel || ""} `, el("span", "tag" + (s.collected === "no" || s.collected === "unmapped" ? " no" : ""), SEEN[s.collected])));
+  const rules = el("ul");
+  for (const r of a.rules.slice(0, 12)) rules.append(el("li", "", el("span", "mono", r.id), ` ${D.rules[r.id].title} `, el("span", "tag", TIER[r.tier]), r.live ? null : el("span", "tag no", "its events are not collected"),
+    el("span", "muted", ` ${D.rules[r.id].origin === "own" ? "your own" : D.rules[r.id].origin === "stock" ? "Wazuh stock" : ""}${r.terms.length ? `, matches ${r.terms.slice(0, 5).join(", ")}` : ""}`)));
+  if (a.rules.length > 12) rules.append(el("li", "muted", `and ${a.rules.length - 12} more`));
+  return el("div", "analytic", el("p", "", el("b", "", a.platforms.join(", ")), " ", el("span", "tag " + cls, word), " ", a.review ? el("span", "tag todo", "Needs a check by hand") : null, " ", el("span", "muted mono", a.id)),
+    el("p", "", a.why), a.text ? el("p", "muted", `ATT&CK: ${a.text}`) : null, sources, a.rules.length ? rules : null);
+}
+function pick(id, focus = true) {
+  view.pick = id;
+  const t = byId.get(id), box = $("detail"), subs = children.get(id) || [];
+  const order = (rows) => [...rows].sort((a, b) => b.in_scope - a.in_scope);
+  const close = el("button", "", "Close"); close.type = "button"; close.onclick = () => { view.pick = null; box.hidden = true; mark(); };
+  box.replaceChildren(el("div", "bar", el("h2", "", `${t.id} ${t.name}`), el("span", "muted", t.tactics.map((x) => D.tactics[x].name).join(", ")), close),
+    el("p", "", `Priority ${t.priority} = (1 + ${t.groups} groups using it${D.scope.sectors.length ? ` that target ${D.scope.sectors.join(" or ")}, of ${t.groups_all}` : ""}) × tactic weight ${t.tactic_weight}. ` +
+      `Claimed by ${plural(t.claimed_by.length, "rule tag")}${t.claimed_by.length ? `: ${t.claimed_by.slice(0, 12).join(", ")}${t.claimed_by.length > 12 ? " and more" : ""}` : ""}.`),
+    ...order(t.analytics).map(analytic));
+  if (subs.length) {
+    const list = el("p", "", "Sub-techniques: ");
+    for (const s of subs) { const b = el("button", "", `${s.id} ${s.name}`); b.type = "button"; b.onclick = () => pick(s.id); list.append(b); }
+    box.append(list);
+  }
+  box.hidden = false; mark();
+  if (focus) { box.scrollIntoView({ block: "start" }); box.focus({ preventScroll: true }); }
+}
+const mark = () => document.querySelectorAll(".cell").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === view.pick)));
+
+/* ---- gaps ---- */
+const gapRows = () => D.techniques.flatMap((t) => scoped(t).filter((a) => view.kind === "review" ? a.review : a.status === view.kind).map((a) => ({ t, a })))
+  .filter(({ t }) => matches(t)).sort((x, y) => y.t.priority - x.t.priority || x.t.id.localeCompare(y.t.id));
+function gaps() {
+  const rows = gapRows();
+  $("gnote").textContent = `${plural(rows.length, "analytic")}${view.platform ? ` on ${view.platform}` : ""}. Priority = (1 + groups using the technique${D.scope.sectors.length ? ` that target ${D.scope.sectors.join(" or ")}` : ""}) × tactic weight; both inputs are shown.`;
+  $("gaps").replaceChildren(...rows.slice(0, view.shown).map(({ t, a }) => {
+    const b = el("button", "", `${t.id} ${t.name}`); b.type = "button"; b.onclick = () => pick(t.id);
+    return el("tr", "", el("td", "n", String(t.priority)), el("td", "", b), el("td", "", a.platforms.join(", ")), el("td", "n", String(t.groups)), el("td", "n", String(t.tactic_weight)), el("td", "why", a.why));
+  }));
+  $("more").hidden = rows.length <= view.shown;
+  $("more").textContent = `Show more (${rows.length - view.shown} left)`;
+}
+const save = (name, type, text) => { const a = el("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+const csvCell = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s) && !/^-?[\d.]+$/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+$("csv").onclick = () => save(`attack-${view.kind}.csv`, "text/csv", "\ufeff" + [["priority", "technique", "name", "tactics", "platform", "analytic", "groups", "tactic_weight", "why"],
+  ...gapRows().map(({ t, a }) => [t.priority, t.id, t.name, t.tactics.join(", "), a.platforms.join(", "), a.id, t.groups, t.tactic_weight, a.why])].map((r) => r.map(csvCell).join(",")).join("\r\n"));
+$("json").onclick = () => save("coverage.json", "application/json", JSON.stringify(D));
+
+/* ---- claims, sources ---- */
+let allClaims = false;
+function claims() {
+  $("cnote").textContent = `${T.rules_mistagged} of ${T.rules_claiming} tagged rules claim a technique whose analytics do not use the events the rule reads. Check the tag first: the rule may still be useful, and ATT&CK's list is not complete.`;
+  $("claims").replaceChildren(...D.mistagged.slice(0, allClaims ? undefined : 15).map((m) => el("tr", "", el("td", "mono", m.rule), el("td", "", m.title), el("td", "mono", m.claims.join(", ")), el("td", "why", m.why))));
+  $("moreclaims").hidden = allClaims || D.mistagged.length <= 15;
+}
+$("moreclaims").onclick = () => { allClaims = true; claims(); };
+$("unmapped").textContent = D.unmapped_sources.length ? `${D.unmapped_sources.length} log sources ATT&CK names in this scope have no entry in config/attack_logsource_map.yml, so rules cannot be matched through them. Most used: ` +
+  D.unmapped_sources.slice(0, 15).map((s) => `${s.name} (${s.references})`).join(", ") + "." : "Every log source in scope is mapped.";
+$("notice").textContent = D.notice;
+
+/* ---- wiring ---- */
+let queued = 0;
+const redraw = () => { cancelAnimationFrame(queued); queued = requestAnimationFrame(() => { matrix(); gaps(); }); };
+const on = (id, ev, f) => $(id).addEventListener(ev, (e) => { f(e.target); view.shown = 40; redraw(); });
+on("origin", "change", (x) => { view.origin = x.value; }); on("platform", "change", (x) => { view.platform = x.value; });
+on("fired", "change", (x) => { view.fired = x.checked; }); on("subs", "change", (x) => { view.subs = x.checked; });
+on("find", "input", (x) => { view.find = x.value.trim().toLowerCase(); }); on("kind", "change", (x) => { view.kind = x.value; });
+$("more").onclick = () => { view.shown += 100; gaps(); };
+const root = document.documentElement, system = matchMedia("(prefers-color-scheme: dark)");
+const dark = () => (root.dataset.theme || (system.matches ? "dark" : "light")) === "dark";
+const tone = () => root.toggleAttribute("data-dark", dark());
+// Opened from SigmaForge, the page follows the theme chosen there.
+try { const saved = localStorage.getItem("sigmaforge-theme"); if (saved === "light" || saved === "dark") root.dataset.theme = saved; } catch (_) { /* a saved file has no storage */ }
+$("theme").onclick = () => { root.dataset.theme = dark() ? "light" : "dark"; tone(); };
+system.addEventListener("change", tone); tone();
+if (!Object.values(D.rules).some((r) => r.origin !== "unknown")) $("origin").parentElement.hidden = true;
+if (!D.scope.telemetry_sample) { $("kind").options[0].textContent = "No rule shown to cover it"; $("kind").options[2].remove(); }
+claims(); redraw();
+</script>
+</body>
+</html>

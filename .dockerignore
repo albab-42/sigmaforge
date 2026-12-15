@@ -4,4 +4,4 @@
 .pytest_cache
 *.egg-info
 out
-config/*.local.yml
+config/*.local.*

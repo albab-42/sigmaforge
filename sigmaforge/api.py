@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__
+from . import __version__, coverage_html
 from .logtest import LogtestRunner
 from .migrate import REASONS, TARGET_VERSION
 from .service import FORMATS, Converter, Workspace, detect_format, is_decoder_file, load_order, load_settings
@@ -71,7 +71,8 @@ async def headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     if not request.url.path.startswith("/api/docs"):
         # Rule files are untrusted text. Nothing inline runs, nothing is fetched from elsewhere.
-        response.headers["Content-Security-Policy"] = (
+        # The coverage page brings its own: it carries its script inside, locked by hash.
+        response.headers.setdefault("Content-Security-Policy",
             "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     if not request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-cache"      # an upgrade must not run last version's script
@@ -207,6 +208,15 @@ def migration_rule(key: str, child_alerts: str = "both", sysmon_tags: bool = Fal
 def migration_bundle(child_alerts: str = "both", sysmon_tags: bool = False) -> Response:
     return Response(_migration(child_alerts, sysmon_tags).bundle(), media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="sigmaforge-wazuh5.zip"'})
+
+
+@app.get("/api/migration/coverage")
+def migration_coverage(child_alerts: str = "both", sysmon_tags: bool = False) -> Response:
+    """The ATT&CK use-case page for the rules that convert."""
+    _migration(child_alerts, sysmon_tags)
+    page = workspace.coverage_page(child_alerts, sysmon_tags)
+    return Response(page, media_type="text/html; charset=utf-8",
+                    headers={"Content-Security-Policy": coverage_html.policy(page) + "; frame-ancestors 'none'"})
 
 
 @app.get("/api/workspace")

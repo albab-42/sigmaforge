@@ -1,0 +1,31 @@
+# What the ATT&CK coverage percentages are measured against. Every figure is computed inside this scope.
+#
+# platforms: auto   the platforms the telemetry sample shows; or list them:
+# platforms: [Windows, Linux, Network Devices]
+platforms: auto
+
+# A rule that claims a technique and reads an event that at most this many techniques ask for counts as observing it.
+# On a busier event (Sysmon 1 is named by 260+) it must also look for something the technique is known by.
+specific_event_max_techniques: 7
+
+# Gap order = (1 + groups using the technique) x tactic weight, telemetry gaps after rule gaps.
+priority:
+  # Count only groups whose ATT&CK description names one of these sectors (telecom, government).
+  # Empty counts all groups. ATT&CK has no sector field, so this is a keyword match on prose.
+  sectors: []
+  tactic_weights:            # anything not listed weighs 1.0
+    initial-access: 1.5
+    execution: 1.3
+    persistence: 1.3
+    privilege-escalation: 1.3
+    credential-access: 1.5
+    lateral-movement: 1.5
+    defense-impairment: 1.3
+    impact: 1.3
+    reconnaissance: 0.5
+    resource-development: 0.3
+
+# Links an analyst has checked by hand, for rules whose wording the check below cannot see:
+# confirmed:
+#   - {analytic: AN0001, rule: "100100", why: "tests the same registry key under its short name"}
+confirmed: []

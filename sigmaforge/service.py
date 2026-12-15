@@ -16,7 +16,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 import yaml
 
 from . import dependencies as deps_mod
-from . import elastalert, inherit, logsources, migrate, sigma_io, stock, w5, wazuh5_yaml, wazuh_xml
+from . import coverage, coverage_html, elastalert, inherit, logsources, migrate, sigma_io, stock, w5, wazuh5_yaml, wazuh_xml
 from .fieldmap import FieldMapper
 from .graph import DEFAULT_DOMAINS, build_graph, descendants
 from .lint import lint
@@ -460,6 +460,18 @@ class Workspace:
         return self._cached(f"migration:{child_alerts}:{sysmon_tags}", lambda: migrate.run(
             self.converter, self.rules, self.sigma, self.errors, target=self.converter.w5_target,
             child_alerts=child_alerts, sysmon_tags=sysmon_tags))
+
+    def coverage_page(self, child_alerts: str = "both", sysmon_tags: bool = False) -> str:
+        """ATT&CK coverage of the rules that convert, as one HTML page."""
+        def make() -> str:
+            done = self.migration(child_alerts, sysmon_tags)
+            attack, lsmap, scope = coverage.load_config(self.converter.base_dir)
+            telemetry, evidence = coverage.local_data(self.converter.base_dir)
+            rules = list(done.docs.items())
+            fired, stale = coverage.load_evidence(evidence, rules)
+            origins = {r["key"]: "own" if r["own"] else "stock" for r in done.rows}
+            return coverage_html.render(coverage.compute(rules, attack, lsmap, scope, telemetry, fired, origins, stale), attack)
+        return self._cached(f"coverage:{child_alerts}:{sysmon_tags}", make)
 
     def lint(self):
         return self._cached("lint", self._lint)

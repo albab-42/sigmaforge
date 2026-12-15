@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.0rc5-00796d?style=flat-square" alt="version: 4.0.0rc5">
+  <img src="https://img.shields.io/badge/version-4.0.0rc6-00796d?style=flat-square" alt="version: 4.0.0rc6">
   <img src="https://img.shields.io/badge/tested%20on-Wazuh%205.0.0-00796d?style=flat-square" alt="tested on: Wazuh 5.0.0">
   <img src="https://img.shields.io/badge/python-3.10%2B-51605e?style=flat-square" alt="python: 3.10+">
   <img src="https://img.shields.io/badge/telemetry-none-51605e?style=flat-square" alt="telemetry: none">
@@ -61,6 +61,35 @@ Your own rules and Wazuh's stock rules get separate bars, because Wazuh 5 brings
 Rules that test `rule.mitre.id` on Sysmon events never fire, since that is another rule's result. If your Sysmon
 configuration writes `technique_id=...` into RuleName, **Repair them** or `--sysmon-tags` makes the rules test that
 instead. Without those tags the repaired rules load and stay silent.
+
+## What your rules cover in ATT&CK
+
+<p align="center">
+  <img src="docs/images/coverage.png" alt="The ATT&amp;CK coverage page for Wazuh's stock rules: claimed, observed and telemetry shown as three separate answers above the matrix" width="100%">
+</p>
+
+```
+python tools/coverage.py out/ --telemetry archives_sample.jsonl -o coverage/ --layer --html
+```
+
+On the Migrate page, **ATT&CK coverage** opens this for the loaded rules. The command above also writes two ATT&CK Navigator
+layers, `gaps.csv`, `techniques.csv` and `coverage.json`; `out/` is what `migrate` wrote. Three answers stay separate: what
+rule tags claim, what rule logic observes, and what your telemetry allows.
+
+Repeat `--telemetry` to merge samples. An event code in none of them counts as not collected, so a short sample reads low.
+`--evidence` takes the rules you have seen fire on real events. It is tied to the exact logic, so editing a rule drops it.
+
+A rule counts for a technique only if it reads the events ATT&CK's analytic names, those events are collected, and it looks
+for that behaviour. The last part is checked against ATT&CK's own wording, so it errs low: a rule that claims the technique
+and reads the right events but matches nothing ATT&CK describes is listed for a check by hand. Confirm those under
+`confirmed` in `config/coverage_scope.yml`. Platforms and gap weights are set there too.
+
+- Only converted rules are counted.
+- ATT&CK publishes one analytic per technique and platform. Satisfying it is a baseline, not the end.
+- Of the telemetry sample only decoder names, channels and event codes are kept, never log content. The output still names
+  your rules, so treat it as internal.
+- Log sources are mapped in `config/attack_logsource_map.yml`; put your own in `attack_logsource_map.local.yml`.
+- `python tools/attack_sync.py` rebuilds the ATT&CK tables from a pinned release (20.1).
 
 ## The other pages
 
