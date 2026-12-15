@@ -1,16 +1,17 @@
 /* The whole ruleset at once: what converts, what is lost, what to do first. */
-import { $, $$, STATUS, api, applySizes, cached, copyText, drawerHead, esc, getMigration, highlight, loaded, num,
+import { $, $$, STATUS, api, applySizes, cached, copyText, drawerHead, esc, getMigration, highlight, loaded, migrationOptions, num,
   openDrawer, percent, plural, statusTag, store, toast } from "./core.js";
 import { loadPanel } from "./load.js";
 
 const body = $("#migrate-body");
 const PAGE = 100;
 const CLASSES = ["converted", "monitor", "todo", "gap", "defect"];
-const view = { q: "", status: "", reason: "", confirm: false, sort: "", down: false, shown: PAGE, open: "" };
+const view = { q: "", status: "", reason: "", confirm: false, from: "", sort: "", down: false, shown: PAGE, open: "" };
 let data = null;
 let weights = null;          // { counts: Map(id -> alerts), name }
 
-export function forget() { data = null; weights = null; Object.assign(view, { q: "", status: "", reason: "", confirm: false, sort: "", shown: PAGE, open: "" }); }
+export function forget() { data = null; weights = null; Object.assign(view, { q: "", status: "", reason: "", confirm: false, from: "", sort: "", shown: PAGE, open: "" });
+  store.sysmonTags = false; $("#download-bundle").href = `api/migration/bundle?${migrationOptions()}`; }
 
 export async function render() {
   $("#migrate-actions").hidden = !loaded();
@@ -47,12 +48,12 @@ function draw() {
           ${s.monitors ? `Another ${plural(s.monitors, "rule")} that ${s.monitors === 1 ? "counts events becomes an alerting monitor" : "count events become alerting monitors"}.` : ""}
           ${s.silent ? `${plural(s.silent, "rule")} never alert in Wazuh 4 and are not counted.` : ""}</small></p>
       </div>
-      <div class="bar-title">By rule</div>
-      ${segments(s.counts, s.can_alert, "rule")}
+      ${sides(s)}
       <div id="weighed">${weighed()}</div>
       <ul class="legend">${CLASSES.map((c) => `<li><i class="swatch fill-${c}"></i>${STATUS[c].word}</li>`).join("")}
         ${weights ? `<li><i class="swatch fill-unknown"></i>Not in these rules</li>` : ""}</ul>
     </section>
+    ${repair(s)}
     <div class="two">
       <section class="panel"><h2>Why rules do not convert</h2>${reasons(s)}</section>
       <section class="panel"><h2>Before you load them</h2>${firstSteps(s)}</section>
@@ -60,6 +61,8 @@ function draw() {
     <section class="panel" id="rules-panel">
       <div class="table-tools"><h2>Rules</h2>
         <label class="field"><span>Find</span><input type="search" id="row-q" size="26" placeholder="id, title, file or field"></label>
+        ${sum(s.own) && sum(s.stock) ? `<label class="field"><span>From</span><select id="row-from"><option value="">all</option>
+          <option value="own">your own rules</option><option value="stock">Wazuh's stock rules</option></select></label>` : ""}
         <label class="field"><span>Result</span><select id="row-status"><option value="">all</option>
           ${[...CLASSES, "silent"].map((c) => `<option value="${c}">${STATUS[c].word}</option>`).join("")}</select></label>
         <label class="field"><span>Reason</span><select id="row-reason"><option value="">any</option>
@@ -77,12 +80,40 @@ const readErrors = (s) => (s.read_errors.length ? `<div class="notice err" role=
   <b>${plural(s.read_errors.length, "file")} could not be read.</b> Those rules are missing from every number below.
   <ul>${s.read_errors.slice(0, 8).map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : "");
 
-function segments(counts, total, word, classes = CLASSES) {
+const sum = (counts) => CLASSES.reduce((n, c) => n + counts[c], 0);
+
+/* Wazuh 5 brings rules of its own, so the share of the site's rules says more than the share of everything. */
+function sides(s) {
+  const parts = [["own", "Your own rules"], ["stock", "Wazuh's stock rules"]].filter(([key]) => sum(s[key]));
+  if (parts.length < 2) return `<div class="bar-title">By rule</div>${segments(s.counts, s.can_alert, "rule")}`;
+  return parts.map(([key, label]) => {
+    const total = sum(s[key]);
+    const carried = s[key].converted + s[key].monitor;
+    return `<div class="bar-title">${label}
+        <span class="muted">${num(carried)} of ${num(total)} carry over${s[key].monitor ? ", monitors included" : ""}</span></div>
+      ${segments(s[key], total, "rule", CLASSES, key)}`;
+  }).join("");
+}
+
+function repair(s) {
+  if (!s.repairable) return "";
+  const on = store.sysmonTags;
+  return `<section class="panel repair" aria-label="Repair">
+    <div><h2>${on ? `${plural(s.repairable, "rule")} repaired` : `${plural(s.repairable, "rule")} can be repaired`}</h2>
+      <p>They test the ATT&amp;CK technique that another rule reported, which never matches in Wazuh 4 or 5. Sysmon can write
+      the technique into the event itself, and the repaired rules test that.</p>
+      <p class="muted">${on ? "Check first that" : "This only helps if"} your Sysmon configuration puts <code>technique_id=T…</code>
+      in RuleName.${on ? " Without it these rules load and never fire." : ""}</p></div>
+    <button class="btn" type="button" id="toggle-repair" aria-pressed="${on}">${on ? "Undo the repair" : "Repair them"}</button>
+  </section>`;
+}
+
+function segments(counts, total, word, classes = CLASSES, from = "") {
   return `<div class="seg" role="group" aria-label="Share of ${word}s by result">${classes.filter((c) => counts[c]).map((c) => {
     const share = counts[c] / total;
     const name = c === "unknown" ? "Not in these rules" : STATUS[c].word;
     const say = `${name}: ${plural(counts[c], word)}, ${percent(counts[c], total)}`;
-    return `<button type="button" class="fill-${c}${share < 0.07 ? " slim" : ""}" data-status="${c}" data-grow="${counts[c]}"
+    return `<button type="button" class="fill-${c}${share < 0.07 ? " slim" : ""}" data-status="${c}" data-from="${from}" data-grow="${counts[c]}"
       data-tip="${say}" aria-label="${say}">${share < 0.07 ? "" : percent(counts[c], total)}</button>`;
   }).join("")}</div>`;
 }
@@ -96,18 +127,20 @@ function weighed() {
   }
   const t = tally();
   return `<div class="bar-title">By alert volume
-      <span class="muted">${percent(t.converted, t.total)} of ${plural(t.total, "alert")} in ${esc(weights.name)} came from rules that convert</span>
+      <span class="muted">${percent(t.converted, t.total)} of ${plural(t.total, "alert")} in ${esc(weights.name)} came from rules that convert. ${num(t.carried)} of the ${plural(t.rules, "rule")} that raised them carry over</span>
       <button class="link" type="button" id="drop-alerts">Remove</button></div>
     ${segments(t, t.total, "alert", [...CLASSES, "unknown"])}`;
 }
 
 function tally() {
   const known = new Map(data.rows.map((r) => [r.id, r.status]));
-  const out = { converted: 0, monitor: 0, todo: 0, gap: 0, defect: 0, unknown: 0, total: 0 };
+  const out = { converted: 0, monitor: 0, todo: 0, gap: 0, defect: 0, unknown: 0, total: 0, rules: 0, carried: 0 };
   weights.counts.forEach((n, id) => {
     const status = known.get(id);
     out[CLASSES.includes(status) ? status : "unknown"] += n;
     out.total += n;
+    if (known.has(id)) out.rules += 1;
+    if (status === "converted" || status === "monitor") out.carried += 1;
   });
   return out;
 }
@@ -165,10 +198,12 @@ function bind() {
     if (el.dataset.reason) {
       const off = view.reason === el.dataset.reason;
       filter({ reason: off ? "" : el.dataset.reason, status: "", confirm: false }, !off);
-    } else filter({ status: el.dataset.status, reason: "", confirm: false }, true);
+    } else filter({ status: el.dataset.status, from: el.dataset.from || "", reason: "", confirm: false }, true);
   }));
   $("#row-q").addEventListener("input", (e) => filter({ q: e.target.value }));
   $("#row-status").addEventListener("change", (e) => filter({ status: e.target.value, reason: "", confirm: false }));
+  if ($("#row-from")) $("#row-from").addEventListener("change", (e) => filter({ from: e.target.value }));
+  if ($("#toggle-repair")) $("#toggle-repair").addEventListener("click", () => { store.sysmonTags = !store.sysmonTags; optionsChanged(); });
   $("#row-reason").addEventListener("change", (e) => filter({ reason: e.target.value, status: "", confirm: false }));
   if ($("#show-confirm")) $("#show-confirm").addEventListener("click", () => filter({ confirm: true, status: "", reason: "" }, true));
   if ($("#show-monitors")) $("#show-monitors").addEventListener("click", () => filter({ status: "monitor", confirm: false, reason: "" }, true));
@@ -204,9 +239,10 @@ const SORTS = {
 function rows() {
   $("#row-status").value = view.status;
   $("#row-reason").value = view.reason;
+  if ($("#row-from")) $("#row-from").value = view.from;
   const q = view.q.trim().toLowerCase();
   let list = data.rows.filter((r) =>
-    (!view.status || r.status === view.status) && (!view.reason || r.reason_key === view.reason) &&
+    (!view.from || r.own === (view.from === "own")) && (!view.status || r.status === view.status) && (!view.reason || r.reason_key === view.reason) &&
     (!view.confirm || (r.confirm && r.status === "converted")) &&
     (!q || `${r.id} ${r.title} ${r.file} ${r.integration} ${r.detail}`.toLowerCase().includes(q)));
   const sort = view.sort || (weights ? "alerts" : "id");
@@ -219,7 +255,7 @@ function rows() {
     host.innerHTML = `<div class="empty"><b>No rule matches</b><button class="link" type="button" id="clear-filters">Clear the filters</button></div>`;
     $("#clear-filters").addEventListener("click", () => {
       $("#row-q").value = "";
-      filter({ q: "", status: "", reason: "", confirm: false });
+      filter({ q: "", status: "", from: "", reason: "", confirm: false });
     });
     return;
   }
@@ -256,7 +292,7 @@ const ROUTINE = new Set(["ROUTE-CONFIRM"]);
 
 export async function openRule(key) {
   try {
-    const r = await cached(`api/migration/rule?key=${encodeURIComponent(key)}&child_alerts=${store.childAlerts}`);
+    const r = await cached(`api/migration/rule?key=${encodeURIComponent(key)}&${migrationOptions()}`);
     mark(key);
     const confirm = r.notes.filter((n) => n.severity === "attention" && !ROUTINE.has(n.code));
     const done = r.notes.filter((n) => n.severity === "info");
@@ -332,8 +368,12 @@ async function countAlerts(file) {
   }
 }
 
-$("#child-alerts").addEventListener("change", (e) => {
-  store.childAlerts = e.target.value;
-  $("#download-bundle").href = `api/migration/bundle?child_alerts=${store.childAlerts}`;
-  render();
-});
+function optionsChanged() {
+  $("#download-bundle").href = `api/migration/bundle?${migrationOptions()}`;
+  // The old numbers stay on screen until the new ones are in, so say that they are old.
+  body.setAttribute("aria-busy", "true");
+  const button = $("#toggle-repair");
+  if (button) { button.disabled = true; button.textContent = "Converting…"; }
+  render().finally(() => body.removeAttribute("aria-busy"));
+}
+$("#child-alerts").addEventListener("change", (e) => { store.childAlerts = e.target.value; optionsChanged(); });

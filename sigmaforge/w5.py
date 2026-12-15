@@ -106,6 +106,7 @@ DEFAULT_ROUTES = {
     "decoder:su": "system-auth", "decoder:auditd": "auditd",
     "decoder:web-accesslog": "apache-http", "decoder:apache-errorlog": "apache-http",
     "category:web-log": "apache-http",
+    "decoder:cisco-ftd": "cisco-ftd",       # read from the shipped decoders, not replayed yet
     "decoder:syslog": "wazuh-generic-1", "decoder:json": "wazuh-generic-1",
     "group:sysmon": "windows", "group:windows": "windows", "group:win_evt_channel": "windows",
     "group:sshd": "system-auth", "group:pam": "system-auth", "group:sudo": "system-auth",
@@ -1176,6 +1177,19 @@ def _exact_numbers(values: Sequence[Any]) -> Optional[List[int]]:
                 return None
             out += [int(x) for x in (m.group(1) or m.group(2)).split("|")]
     return list(dict.fromkeys(out)) or None
+
+
+# 5.0.0 decoders that fill event.severity from the digit in `%FTD-6-305011`, which is 0 to 7. An unanchored
+# digit in a Wazuh 4 pattern can match nothing else there, so it is the exact value. Read from the decoder source.
+ONE_DIGIT_SEVERITY = {"cisco-ftd"}
+
+
+def _single_digits(values: Sequence[Any]) -> Optional[List[int]]:
+    """[5, 6] for `5|6`; None when any branch is more than one digit from 0 to 7."""
+    parts = [b for v in values for b in str(v).split("|")]
+    if not parts or not all(re.fullmatch(r"\^?[0-7]\$?", b) for b in parts):
+        return None
+    return list(dict.fromkeys(int(b.strip("^$")) for b in parts))
 
 
 UNBOUND_MODES = ("block", "message", "quarantine")
@@ -2384,6 +2398,14 @@ class Compiler:
             if wcs in self.t.not_emitted:
                 raise Block("FIELD-NOT-EMITTED", f"'{name}' maps to '{wcs}', which no 5.0.0 decoder "
                                                  f"writes: {self.t.not_emitted[wcs]}")
+        if op == "re" and wazuh4 and wcs == "event.severity" and \
+                self.t.origin(rule.logsource or {}, _route_groups(rule)) in ONE_DIGIT_SEVERITY:
+            digits = _single_digits(values)
+            if digits is not None:
+                out.note("SEVERITY-DIGIT", "attention", "severity pattern written as exact numbers, because the 5.0.0 "
+                                                        "decoder stores the one digit of the message code. Read "
+                                                        "from the decoder source, not yet confirmed by replay")
+                return self.match(out, wcs, "equals", digits, ci=False)
         if op == "re":
             ci = flavor == "osregex" and OSREGEX_CASE_INSENSITIVE
             return self.match(out, wcs, "re", values, ci=ci,

@@ -335,3 +335,8 @@ dialog .drop { background: var(--sunk); }
 .tabs button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 body.dropping #stage { outline: 3px dashed var(--accent); outline-offset: -8px; }
 #rows td:first-child { white-space: nowrap; }
+
+.repair { display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: center; justify-content: space-between; }
+.repair > div { flex: 1 1 420px; max-width: 76ch; display: grid; gap: 6px; }
+.repair h2 { margin: 0; }
+#migrate-body[aria-busy="true"] { opacity: .55; cursor: progress; }

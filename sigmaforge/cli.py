@@ -166,6 +166,9 @@ def build_parser() -> argparse.ArgumentParser:
     mig.add_argument("--child-alerts", choices=["both", "deepest"], default="both",
                      help="both: parent and child each alert, as Wazuh 5 does; deepest: silence the parent "
                           "where a converted child matches, as Wazuh 4 does")
+    mig.add_argument("--sysmon-tags", action="store_true",
+                     help="repair rules that test rule.mitre.id: test the technique in Sysmon's RuleName instead. "
+                          "Needs a Sysmon configuration that writes technique_id=... there")
     mig.add_argument("--case", choices=["fold", "literal"], default="fold")
     mig.add_argument("--unbound-match", choices=["message", "quarantine", "block"], default="message")
     mig.add_argument("--json", action="store_true", help="print the summary as JSON")
@@ -533,7 +536,7 @@ def cmd_migrate(args, converter: Converter) -> int:
         print(paint("no rules found", RED), file=sys.stderr)
         return 1
     done = migrate.run(converter, workspace.rules, workspace.sigma, workspace.errors, case=args.case,
-                       unbound_match=args.unbound_match, child_alerts=args.child_alerts)
+                       unbound_match=args.unbound_match, child_alerts=args.child_alerts, sysmon_tags=args.sysmon_tags)
     weighed = None
     if args.alerts:
         with open(args.alerts, encoding="utf-8", errors="replace") as handle:
@@ -548,9 +551,15 @@ def cmd_migrate(args, converter: Converter) -> int:
         print(f"{c['converted']} of {s['can_alert']} rules that can alert convert ({s['share']}%)")
         print(f"  {c['monitor']:>6}  counting rules, written as alerting monitors\n  {c['todo']:>6}  not mapped yet\n  {c['gap']:>6}  Wazuh {s['target']} cannot express\n"
               f"  {c['defect']:>6}  broken in Wazuh 4\n  {s['silent']:>6}  never alert in Wazuh 4 (not counted)")
+        for name, k in (("your own rules", s["own"]), ("Wazuh's stock rules", s["stock"])):
+            if sum(s["own"].values()) and sum(s["stock"].values()):
+                print(f"  {k['converted'] + k['monitor']} of {sum(k.values())} of {name} carry over, monitors included")
+        if s["repairable"] and not args.sysmon_tags:
+            print(paint(f"{s['repairable']} rules test rule.mitre.id and can be repaired with --sysmon-tags", YELLOW))
         if weighed and weighed["total"]:
             print(f"{weighed['converted']:,} of {weighed['total']:,} alerts "
-                  f"({100 * weighed['converted'] / weighed['total']:.1f}%) come from rules that convert")
+                  f"({100 * weighed['converted'] / weighed['total']:.1f}%) come from rules that convert; "
+                  f"{weighed['rules_carried']} of the {weighed['rules']} rules that raised them carry over")
         for e in s["enable"]:
             print(paint(f"enable the {e['integration']} integration first ({e['rules']} rules)", YELLOW))
         if args.out:

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.0rc3-00796d?style=flat-square" alt="version: 4.0.0rc3">
+  <img src="https://img.shields.io/badge/version-4.0.0rc4-00796d?style=flat-square" alt="version: 4.0.0rc4">
   <img src="https://img.shields.io/badge/tested%20on-Wazuh%205.0.0-00796d?style=flat-square" alt="tested on: Wazuh 5.0.0">
   <img src="https://img.shields.io/badge/python-3.10%2B-51605e?style=flat-square" alt="python: 3.10+">
   <img src="https://img.shields.io/badge/telemetry-none-51605e?style=flat-square" alt="telemetry: none">
@@ -38,7 +38,7 @@ machine, in a browser, a terminal or a CI job. Your rules are not sent anywhere.
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/migrate-dark.png">
-  <img src="docs/images/migrate-light.png" alt="The Migrate page: 33.3% of the stock Wazuh 4 rules convert, with the reasons for the rest and what to change on the server first" width="100%">
+  <img src="docs/images/migrate-light.png" alt="The Migrate page: 33.8% of the stock Wazuh 4 rules convert, with the reasons for the rest and what to change on the server first" width="100%">
 </picture>
 </p>
 
@@ -53,8 +53,14 @@ Choose a folder, and every rule in it and its subfolders gets one result:
 | **Broken in Wazuh 4** | The rule cannot fire today either. |
 | **Never alerts** | Level 0 or `noalert`. Carried into the rules under it, not counted. |
 
-Of the 3,808 stock Wazuh 4 rules that can alert, 1,265 convert (33.2%). Leaving out what Wazuh 5.0.0 cannot express, that
-is 59.6%. Add your `alerts.json` to see the share by real alerts, which often says more.
+Of the 3,808 stock Wazuh 4 rules that can alert, 1,287 convert (33.8%). Leaving out what Wazuh 5.0.0 cannot express, that
+is 60.7%. Add your `alerts.json` to see the share by real alerts, which often says more.
+
+Your own rules and Wazuh's stock rules get separate bars, because Wazuh 5 brings rules of its own.
+
+Rules that test `rule.mitre.id` on Sysmon events never fire, since that is another rule's result. If your Sysmon
+configuration writes `technique_id=...` into RuleName, **Repair them** or `--sysmon-tags` makes the rules test that
+instead. Without those tags the repaired rules load and stay silent.
 
 ## The other pages
 

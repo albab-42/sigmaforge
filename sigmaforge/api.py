@@ -173,24 +173,24 @@ async def load_archive(request: Request, replace: bool = True) -> Dict[str, Any]
     return workspace.summary()
 
 
-def _migration(child_alerts: str):
+def _migration(child_alerts: str, sysmon_tags: bool = False):
     if child_alerts not in ("both", "deepest"):
         raise HTTPException(status_code=400, detail="child_alerts must be 'both' or 'deepest'")
     if not workspace.rules:
         raise HTTPException(status_code=400, detail="no rules loaded")
-    return workspace.migration(child_alerts)
+    return workspace.migration(child_alerts, sysmon_tags)
 
 
 @app.get("/api/migration")
-def migration(child_alerts: str = "both") -> Dict[str, Any]:
-    done = _migration(child_alerts)
+def migration(child_alerts: str = "both", sysmon_tags: bool = False) -> Dict[str, Any]:
+    done = _migration(child_alerts, sysmon_tags)
     slim = [{k: v for k, v in row.items() if k not in ("notes", "problems", "counts")} for row in done.rows]
     return {"summary": done.summary(), "rows": slim}
 
 
 @app.get("/api/migration/rule")
-def migration_rule(key: str, child_alerts: str = "both") -> Dict[str, Any]:
-    done = _migration(child_alerts)
+def migration_rule(key: str, child_alerts: str = "both", sysmon_tags: bool = False) -> Dict[str, Any]:
+    done = _migration(child_alerts, sysmon_tags)
     row = next((r for r in done.rows if r["key"] == key), None)
     if row is None:
         raise HTTPException(status_code=404, detail=f"rule {key} is not loaded")
@@ -204,8 +204,8 @@ def migration_rule(key: str, child_alerts: str = "both") -> Dict[str, Any]:
 
 
 @app.get("/api/migration/bundle")
-def migration_bundle(child_alerts: str = "both") -> Response:
-    return Response(_migration(child_alerts).bundle(), media_type="application/zip",
+def migration_bundle(child_alerts: str = "both", sysmon_tags: bool = False) -> Response:
+    return Response(_migration(child_alerts, sysmon_tags).bundle(), media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="sigmaforge-wazuh5.zip"'})
 
 

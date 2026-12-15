@@ -35,6 +35,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import yaml
 
 from . import __version__, monitors, w5
+from . import sysmon_tags as sysmon_tags_module
 from . import yamlio
 from .models import Rule
 
@@ -105,7 +106,8 @@ REASONS: Dict[str, Tuple[str, str, str, str]] = {
     "meta": ("defect", "Tests another rule's details",
              "The rule tests something like rule.mitre.id. Rules see events, not other rules' alerts, so it never "
              "fires in Wazuh 4 either.",
-             "Delete it, or use the wanted technique's own rules."),
+             "If it runs on Sysmon events, SigmaForge can test Sysmon's own RuleName instead: turn on the repair on the "
+             "Migrate page, or use --sysmon-tags. Otherwise delete it."),
     "pattern": ("todo", "Pattern not understood",
                 "SigmaForge could not translate the pattern. It may also be invalid in Wazuh 4.",
                 "Check the pattern with wazuh-logtest, then write it more simply."),
@@ -116,6 +118,10 @@ _BY_CODE = {"CORRELATION": "correlation", "META-RULE-REFERENCE": "meta", "CDB-LI
             "LOCATION-ANCHORED": "message", "EXCEPTION-UNFOLDED": "silencer"}
 # On every rule, so it says nothing about one of them.
 _ROUTINE_NOTES = {"ROUTE-CONFIRM"}
+
+
+# Wazuh names its rule files 0015-ossec_rules.xml. Everything else is the site's own.
+_STOCK_FILE = re.compile(r"0\d{3}-.+\.xml")
 
 
 def _stem(name: str) -> str:
@@ -160,7 +166,8 @@ class Migration:
     docs: Dict[str, Dict[str, Any]] = field(default_factory=dict)     # key -> Wazuh 5 rule
     monitors: Dict[str, Dict[str, Any]] = field(default_factory=dict)  # key -> alerting monitor
     read_errors: List[str] = field(default_factory=list)
-    options: Dict[str, str] = field(default_factory=dict)
+    options: Dict[str, Any] = field(default_factory=dict)
+    repairable: int = 0         # rules that test a technique another rule reported, on Sysmon events
 
     def weigh(self, alerts: Dict[str, int]) -> Dict[str, Any]:
         """Coverage by alert volume: the same classes, each rule counted as often as it fired."""
@@ -174,6 +181,10 @@ class Migration:
                 missed.append({"id": str(rule_id), "alerts": n, "title": row["title"] if row else "",
                                "reason": row["reason"] if row else "not in the loaded rules"})
         out["total"] = sum(alerts.values())
+        # Volume alone hides a rule that fires rarely and matters, so the rules are counted too.
+        out["rules"] = sum(1 for i in alerts if str(i) in known)
+        out["rules_carried"] = sum(1 for i in alerts if str(i) in known
+                                   and known[str(i)]["status"] in ("converted", "monitor"))
         out["missed"] = sorted(missed, key=lambda m: -m["alerts"])[:25]
         return out
 
@@ -185,7 +196,9 @@ class Migration:
         reasons = collections.Counter(r["reason_key"] for r in self.rows if r["reason_key"])
         need = collections.Counter(r["integration"] for r in self.rows if r["enable"])
         routes = collections.Counter(r["integration"] for r in self.rows if r["status"] == "converted")
+        part = lambda own: {c: sum(1 for r in self.rows if r["own"] == own and r["status"] == c) for c in CLASSES}
         return {
+            "own": part(True), "stock": part(False), "repairable": self.repairable,
             "counts": counts, "silent": count.get("silent", 0), "can_alert": can_alert,
             "share": round(100 * counts["converted"] / can_alert, 1) if can_alert else 0.0,
             "share_expressible": round(100 * counts["converted"] / expressible, 1) if expressible else 0.0,
@@ -218,13 +231,29 @@ class Migration:
                f"| Converted | {c['converted']} |\n| Becomes an alerting monitor | {c['monitor']} |\n| Not mapped yet | {c['todo']} |\n"
                f"| Wazuh {TARGET_VERSION} cannot express it | {c['gap']} |\n| Broken in Wazuh 4 | {c['defect']} |\n"
                f"| Never alerts in Wazuh 4 (not counted) | {s['silent']} |\n"]
+        sides = [(name, s[key], sum(s[key].values())) for name, key in
+                 (("Your own rules", "own"), ("Wazuh's stock rules", "stock")) if sum(s[key].values())]
+        if len(sides) == 2:
+            out.append("\n## Your rules and Wazuh's\n\nWazuh 5 brings its own ruleset, so your own rules matter most.\n\n"
+                       "| | Can alert | Converted | Monitor | Carried over |\n|---|---|---|---|---|\n")
+            out += [f"| {name} | {total} | {k['converted']} | {k['monitor']} | "
+                    f"{100 * (k['converted'] + k['monitor']) / total:.1f}% |\n" for name, k, total in sides]
+        if self.repairable:
+            out.append(f"\n## Rules that test another rule's technique\n\n{self.repairable} rules test `rule.mitre.id` or "
+                       "`rule.mitre.technique`, which never matches. "
+                       + ("They were repaired to test Sysmon's RuleName. They fire only where your Sysmon configuration "
+                          "writes `technique_id=...` there, so check that first.\n" if self.options.get("sysmon_tags") else
+                          "`--sysmon-tags` rewrites them to test Sysmon's RuleName, if your Sysmon configuration writes "
+                          "`technique_id=...` there.\n"))
         if self.read_errors:
             out.append("\n## Files that could not be read\n\nTheir rules are in none of these numbers.\n\n")
             out += [f"- {e}\n" for e in self.read_errors]
         if weighed and weighed["total"]:
             t = weighed["total"]
             out.append(f"\n## Weighted by your alerts\n\n{weighed['converted']:,} of {t:,} alerts "
-                       f"({100 * weighed['converted'] / t:.1f}%) came from rules that convert.\n\n"
+                       f"({100 * weighed['converted'] / t:.1f}%) came from rules that convert. "
+                       f"{weighed['rules_carried']} of the {weighed['rules']} rules that raised them carry over, "
+                       "monitors included.\n\n"
                        "| Rule | Alerts | Lost because |\n|---|---|---|\n")
             out += [f"| {m['id']} {_cell(m['title'])} | {m['alerts']:,} | {_cell(m['reason'])} |\n"
                     for m in weighed["missed"][:15]]
@@ -318,12 +347,17 @@ def sigma_documents(text: str) -> List[Dict[str, Any]]:
 
 def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[str, Any]]] = (),
         read_errors: Sequence[str] = (), only: Optional[set] = None, target: Optional[w5.W5Target] = None,
-        case: str = "fold", unbound_match: str = "message", child_alerts: str = "both") -> Migration:
+        case: str = "fold", unbound_match: str = "message", child_alerts: str = "both", sysmon_tags: bool = False) -> Migration:
     """Compile a ruleset. `rules` are Wazuh 4 and ElastAlert rules in load order (a later rule
     with the same id wins, as in Wazuh); `sigma` is (file name, document). `only` limits the
     result to these rule ids while the rest still resolve parents and exceptions."""
     target = target or w5.W5Target(converter.base_dir)
     xml = [r for r in rules if r.origin not in ("sigma", "elastalert2", "wazuh5")]
+    repaired, repairable = sysmon_tags_module.repair(xml, converter.stock)
+    if only is not None:
+        repairable &= only
+    if sysmon_tags:
+        xml = repaired
     folded, quiet = w5.fold_with_stock(xml, converter.stock) if xml else ([], [])
     items: List[Tuple[str, Any, str]] = [("wazuh-xml", r, str(r.id)) for r in folded]
     meta: List[Tuple[str, Optional[Rule], str, Any]] = [(str(r.id), r, r.source_name, r.level) for r in folded]
@@ -338,7 +372,9 @@ def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[s
                              silencers=quiet)
 
     out = Migration(read_errors=list(read_errors),
-                    options={"case": case, "unbound_match": unbound_match, "child_alerts": child_alerts})
+                    repairable=len(repairable),
+                    options={"case": case, "unbound_match": unbound_match, "child_alerts": child_alerts,
+                             "sysmon_tags": sysmon_tags})
     rows: Dict[str, Dict[str, Any]] = {}
     for (label, rule, file, level), (fmt, payload, _), res in zip(meta, items, results):
         if only is not None and label not in only:
@@ -348,12 +384,17 @@ def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[s
             n = 2
             while key in rows:
                 key, n = f"{label} #{n}", n + 1
+        if sysmon_tags and res.accepted and "technique_" in json.dumps(res.doc["detection"]):
+            res.note("SYSMON-TAG", "attention", "this rule, or one it runs under, tests the technique in Sysmon's "
+                                                "RuleName. That matches only where your Sysmon configuration writes "
+                                                "technique_id=... there")
         status, reason, integration = classify(res, rule, file)
         detail = (res.problems[0].split(": ", 1)[-1] if res.problems else "") if status != "silent" else res.skipped
         notes = [n.to_dict() for n in res.notes]
         title = (rule.description or rule.title) if rule else str(payload.get("title") or label)
         rows[key] = {
             "key": key, "id": label, "title": title or label, "level": level, "file": os.path.basename(file or ""),
+            "own": not _STOCK_FILE.fullmatch(os.path.basename(file or "")),
             "format": fmt, "status": status, "reason_key": reason, "reason": REASONS[reason][1] if reason else "",
             "detail": detail, "integration": integration,
             "enable": status == "converted" and integration in w5.DISABLED_BY_DEFAULT,

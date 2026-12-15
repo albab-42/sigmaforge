@@ -449,13 +449,16 @@ verified:
   # 573 application, 456 system, 300 defender. Security, sysmon, powershell, system-auth,
   # apache-error and rootcheck do carry it. event.original is index:false.
   no_message: [osquery, auditd, wazuh-fim, wazuh-sca, wazuh-it-hygiene, apache-http/apache-access,
-               windows/application, windows/system, windows/defender]
+               windows/application, windows/system, windows/defender,
+               cisco-ftd]        # read from the decoders: only the security-event one writes it
 
 # Wazuh 4 field names whose meaning depends on the decoder that produced them.
 # Checked before the flat wazuh4 table. Replay-verified (apache-http decoded
 # web-accesslog: id == http.response.status_code and protocol ==
 # http.request.method on 100% of the events it decoded).
 wazuh4_by_decoder:
+  cisco-ftd:                   # read from the six 5.0.0 decoders, not replayed: none writes event.id
+    event.id: event.code
   web-accesslog:
     id: http.response.status_code
     protocol: http.request.method

@@ -94,7 +94,7 @@ export const statusTag = (status) =>
   `<span class="status"><i class="swatch fill-${status}"></i>${STATUS[status].word}</span>`;
 
 /* ----------------------------------------------------------- the loaded ruleset */
-export const store = { summary: null, version: 0, childAlerts: "both", cache: new Map() };
+export const store = { summary: null, version: 0, childAlerts: "both", sysmonTags: false, cache: new Map() };
 const listeners = [];
 export const onRuleset = (fn) => listeners.push(fn);
 export const loaded = () => Boolean(store.summary && store.summary.rules);
@@ -115,7 +115,8 @@ export function cached(path) {
   }
   return store.cache.get(path);
 }
-export const getMigration = () => cached(`api/migration?child_alerts=${store.childAlerts}`);
+export const migrationOptions = () => `child_alerts=${store.childAlerts}&sysmon_tags=${store.sysmonTags}`;
+export const getMigration = () => cached(`api/migration?${migrationOptions()}`);
 
 /* ---------------------------------------------------------------------- drawer */
 const drawer = $("#drawer");
