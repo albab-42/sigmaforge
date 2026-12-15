@@ -1,0 +1,102 @@
+# Where each ATT&CK log source ends up in Wazuh. Read by sigmaforge/coverage.py.
+#
+# products        integrations whose rules see this source (logsource.product)
+# dataset         event.dataset those events carry, when one integration holds several sources
+# provider        the Windows provider, for reference
+# event_code_field  the WCS field holding the event code
+# codes           codes implied by the source itself, when ATT&CK gives prose instead of a code
+# decoder_hint    Wazuh 4 decoder names (fnmatch) that prove the source is collected
+# channel         the Windows channel that proves it, inside windows_eventchannel
+# platform        the ATT&CK platform the source implies
+# events_configured  the sensor's own configuration decides which events exist, so an event that
+#                 never appears in a large sample is reported as not collected
+#
+# A source that is not listed here is reported as unmapped, never skipped.
+# Site-specific entries go in attack_logsource_map.local.yml, which is never part of a release.
+sources:
+  "WinEventLog:Sysmon":
+    {products: [windows], dataset: sysmon, provider: Microsoft-Windows-Sysmon, event_code_field: event.code,
+     decoder_hint: [windows_eventchannel], channel: Microsoft-Windows-Sysmon/Operational, platform: Windows, events_configured: true}
+  "WinEventLog:Security":
+    {products: [windows], dataset: security, provider: Microsoft-Windows-Security-Auditing, event_code_field: event.code,
+     decoder_hint: [windows_eventchannel], channel: Security, platform: Windows}
+  "WinEventLog:System":
+    {products: [windows], dataset: system, event_code_field: event.code,
+     decoder_hint: [windows_eventchannel], channel: System, platform: Windows}
+  "WinEventLog:Application":
+    {products: [windows], dataset: application, event_code_field: event.code,
+     decoder_hint: [windows_eventchannel], channel: Application, platform: Windows}
+  "WinEventLog:PowerShell":
+    {products: [windows], dataset: powershell-operational, provider: Microsoft-Windows-PowerShell, event_code_field: event.code,
+     decoder_hint: [windows_eventchannel], channel: Microsoft-Windows-PowerShell/Operational, platform: Windows}
+  "WinEventLog:Microsoft-Windows-Windows Defender/Operational":
+    {products: [windows], dataset: defender, provider: Microsoft-Windows-Windows Defender, event_code_field: event.code,
+     decoder_hint: [windows_eventchannel], channel: Microsoft-Windows-Windows Defender/Operational, platform: Windows}
+  "WinEventLog:WMI":
+    {products: [windows], dataset: wmi-activity, event_code_field: event.code,
+     decoder_hint: [windows_eventchannel], channel: Microsoft-Windows-WMI-Activity/Operational, platform: Windows}
+  # No decoder of its own in 5.0.0: the dataset is the channel name in lower case.
+  "WinEventLog:TaskScheduler":
+    {products: [windows], dataset: microsoft-windows-taskscheduler/operational, event_code_field: event.code,
+     decoder_hint: [windows_eventchannel], channel: Microsoft-Windows-TaskScheduler/Operational, platform: Windows}
+  "WinEventLog:Microsoft-Windows-CodeIntegrity/Operational":
+    {products: [windows], dataset: microsoft-windows-codeintegrity/operational, event_code_field: event.code,
+     decoder_hint: [windows_eventchannel], channel: Microsoft-Windows-CodeIntegrity/Operational, platform: Windows}
+  "WinEventLog:Microsoft-Windows-Windows Firewall With Advanced Security/Firewall":
+    {products: [windows], dataset: windows-firewall, event_code_field: event.code,
+     decoder_hint: [windows_eventchannel], channel: Microsoft-Windows-Windows Firewall With Advanced Security/Firewall, platform: Windows}
+  "WinEventLog:AppLocker":
+    {products: [windows], dataset: applocker, event_code_field: event.code,
+     decoder_hint: [windows_eventchannel], channel: Microsoft-Windows-AppLocker/EXE and DLL, platform: Windows}
+  # auditd: the part after the colon is the record type, which Wazuh 5 keeps in event.code.
+  "auditd:SYSCALL": {products: [auditd], event_code_field: event.code, codes: [SYSCALL], decoder_hint: [auditd], platform: Linux}
+  "auditd:EXECVE": {products: [auditd], event_code_field: event.code, codes: [EXECVE, SYSCALL], decoder_hint: [auditd], platform: Linux}
+  "auditd:PATH": {products: [auditd], event_code_field: event.code, codes: [PATH, SYSCALL], decoder_hint: [auditd], platform: Linux}
+  "auditd:PROCTITLE": {products: [auditd], event_code_field: event.code, codes: [PROCTITLE], decoder_hint: [auditd], platform: Linux}
+  "auditd:CONFIG_CHANGE": {products: [auditd], event_code_field: event.code, codes: [CONFIG_CHANGE], decoder_hint: [auditd], platform: Linux}
+  "auditd:USER_LOGIN": {products: [auditd], event_code_field: event.code, codes: [USER_LOGIN], decoder_hint: [auditd], platform: Linux}
+  "auditd:FILE": {products: [auditd], event_code_field: event.code, codes: [PATH, SYSCALL], decoder_hint: [auditd], platform: Linux}
+  "linux:syslog":
+    {products: [linux, system-auth], decoder_hint: [sshd, pam, sudo, su, systemd, postfix*, dpkg-decoder], platform: Linux}
+  "linux:auth": {products: [system-auth], decoder_hint: [sshd, pam, sudo, su], platform: Linux}
+  "linux:osquery": {products: [osquery], decoder_hint: [osquery*], platform: Linux}
+  "fs:fileevents": {products: [wazuh-fim], decoder_hint: [syscheck_new_entry, syscheck_deleted, syscheck_integrity_changed], platform: Linux}
+  "apache:access_log": {products: [apache-http], decoder_hint: [web-accesslog], platform: Linux}
+  "iptables:LOG": {products: [iptables], decoder_hint: [iptables*], platform: Linux}
+  "NSM:Flow": {products: [zeek, suricata, netflow], decoder_hint: [zeek*, suricata*, netflow*]}
+  "NSM:Connections": {products: [zeek, suricata, netflow], decoder_hint: [zeek*, suricata*, netflow*]}
+  "networkdevice:syslog":
+    {products: [cisco-ios, cisco-asa, cisco-ftd, cisco-nexus, juniper-junos, fortinet], decoder_hint: [cisco*, juniper*, fortigate*], platform: Network Devices}
+  "networkdevice:cli":
+    {products: [cisco-ios, cisco-asa, cisco-nexus, juniper-junos, fortinet], decoder_hint: [cisco-ios*, juniper*], platform: Network Devices}
+  "NSM:Firewall":
+    {products: [cisco-asa, cisco-ftd, fortinet, checkpoint, pfsense, iptables], decoder_hint: [cisco-asa*, cisco-ftd*, fortigate*, checkpoint*, pf*, iptables*]}
+
+# The same happening recorded by two sensors. A rule on one observes what an analytic asks of the other.
+equivalent_events:
+  - [["WinEventLog:Sysmon", "1"], ["WinEventLog:Security", "4688"]]      # a process was created
+
+# Events that are the behaviour, so a rule needs nothing beyond the event code. A judgement made here, not by MITRE:
+# keep it to events with one meaning. (Security 4673 is named for disk wipes, and is mostly something else.)
+defining_events:
+  "WinEventLog:Security":
+    "4720": [T1136, T1136.001, T1136.002]          # an account was created
+    "4698": [T1053, T1053.005]                     # a scheduled task was created
+    "4728": [T1098, T1098.007]                     # added to a global group
+    "4732": [T1098, T1098.007]                     # added to a local group
+    "4756": [T1098, T1098.007]                     # added to a universal group
+    "1102": [T1685.005]                            # the audit log was cleared
+    "6416": [T1200]                                # a new external device
+  "WinEventLog:System":
+    "7045": [T1543.003]                            # a service was installed
+
+# Different spellings of one source. Case and spaces are folded without an entry here.
+aliases:
+  "WinEventLog:Windows Defender": "WinEventLog:Microsoft-Windows-Windows Defender/Operational"
+  "linuxsyslog": "linux:syslog"
+  "networkdevice:Firewall": "NSM:Firewall"
+  "Firewall Audit Logs": "NSM:Firewall"
+  "networkdevice:Flow": "NSM:Flow"
+  "WinEventLog:CodeIntegrity": "WinEventLog:Microsoft-Windows-CodeIntegrity/Operational"
+  "Netfilter/iptables": "iptables:LOG"
+  "NetFlow:Flow": "NSM:Flow"

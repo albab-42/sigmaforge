@@ -1657,6 +1657,42 @@ class Compiler:
                 add("subtechnique", tid, f"{techs.get(parent, parent)}: {techs[tid]}")
         return block
 
+    def _current_attack(self, out: Compiled, technique_ids: Sequence[str],
+                        tactic_names: Sequence[str]) -> Tuple[List[str], List[str], Dict[str, List[str]]]:
+        """Bring technique ids and tactics up to the pinned ATT&CK version.
+
+        Returns (technique ids, tactic names, {old tag: [new tags]}). A retired technique becomes its successor. A
+        retired tactic is replaced by the one the rule's own techniques belong to now; without such a technique it
+        stays as the author wrote it, gets no tactic id, and a note says so.
+        """
+        m = self.t.mitre
+        gone, where, split = m.get("retired_techniques", {}), m.get("technique_tactics", {}), m.get("retired_tactics", {})
+        version, renames = m.get("attack_version", "?"), {}
+        techs: List[str] = []
+        for tid in (t.upper() for t in technique_ids):
+            new = gone.get(tid, tid)
+            if new != tid:
+                renames["attack." + tid.lower()] = ["attack." + new.lower()]
+                out.note("ATTACK-ID-RETIRED", "info", f"{tid} no longer exists in ATT&CK {version}; its successor {new} is used")
+            if new not in techs:
+                techs.append(new)
+        tactics: List[str] = []
+        for name in tactic_names:
+            new_names = [name]
+            if name in split:
+                now = {t for tid in techs for t in (where.get(tid) or where.get(tid.split(".")[0]) or [])}
+                new_names = [t for t in split[name] if t in now]
+                if new_names:
+                    renames["attack." + name] = ["attack." + t for t in new_names]
+                    out.note("ATTACK-TACTIC-SPLIT", "info",
+                             f"tactic {name} was split in ATT&CK v19; the rule's techniques put it under {' and '.join(new_names)}")
+                else:
+                    out.note("ATTACK-TACTIC-UNRESOLVED", "attention",
+                             f"tactic {name} was split into {' and '.join(split[name])} in ATT&CK v19, and the rule's "
+                             "techniques do not say which one applies; no tactic was written, choose one by hand")
+            tactics += [t for t in new_names if t not in tactics]
+        return techs, tactics, renames
+
     def _envelope(self, out: Compiled, doc: Dict[str, Any], ls: Dict[str, str],
                   det: Dict[str, Any], source: str, groups: Sequence[str] = ()) -> Dict[str, Any]:
         tags = [str(t) for t in (doc.get("tags") or [])]
@@ -1676,6 +1712,8 @@ class Compiler:
             if re.fullmatch(r"[a-z0-9_-]+\.[A-Za-z0-9_.-]+", tag) and tag not in norm_tags:
                 norm_tags.append(tag)
         technique_ids += [str(m).upper() for m in (doc.get("_mitre_ids") or [])]
+        technique_ids, tactic_names, renames = self._current_attack(out, technique_ids, tactic_names)
+        norm_tags = list(dict.fromkeys(new for tag in norm_tags for new in renames.get(tag, [tag])))
         self.t.last_route_fallback = False
         product = self.t.route(ls, groups)
         if self.t.last_route_fallback:

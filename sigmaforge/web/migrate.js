@@ -10,8 +10,13 @@ const view = { q: "", status: "", reason: "", confirm: false, from: "", sort: ""
 let data = null;
 let weights = null;          // { counts: Map(id -> alerts), name }
 
+function links() {
+  $("#download-bundle").href = `api/migration/bundle?${migrationOptions()}`;
+  $("#open-coverage").href = `api/migration/coverage?${migrationOptions()}`;
+}
+
 export function forget() { data = null; weights = null; Object.assign(view, { q: "", status: "", reason: "", confirm: false, from: "", sort: "", shown: PAGE, open: "" });
-  store.sysmonTags = false; $("#download-bundle").href = `api/migration/bundle?${migrationOptions()}`; }
+  store.sysmonTags = false; links(); }
 
 export async function render() {
   $("#migrate-actions").hidden = !loaded();
@@ -369,7 +374,7 @@ async function countAlerts(file) {
 }
 
 function optionsChanged() {
-  $("#download-bundle").href = `api/migration/bundle?${migrationOptions()}`;
+  links();
   // The old numbers stay on screen until the new ones are in, so say that they are old.
   body.setAttribute("aria-busy", "true");
   const button = $("#toggle-repair");

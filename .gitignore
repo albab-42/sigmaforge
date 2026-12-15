@@ -5,4 +5,4 @@ __pycache__/
 .env
 out/
 *.egg-info/
-config/*.local.yml
+config/*.local.*
