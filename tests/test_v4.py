@@ -664,3 +664,17 @@ def test_the_repair_reaches_the_command_line(converter, tmp_path, capsys):
     assert "--sysmon-tags" in capsys.readouterr().out
     cli(["--base-dir", ROOT, "migrate", str(tmp_path), "--sysmon-tags"])
     assert "1 of 1 rules" in capsys.readouterr().out
+
+
+def test_every_id_the_page_scripts_ask_for_exists():
+    web = os.path.join(ROOT, "sigmaforge", "web")
+    text = {}
+    for name in os.listdir(web):
+        if name.endswith((".js", ".html")):
+            with open(os.path.join(web, name), encoding="utf-8") as handle:
+                text[name] = handle.read()
+    made = set(re.findall(r'\bid="([\w-]+)"', "".join(text.values())))
+    for name, source in text.items():
+        asked = set(re.findall(r'\$\("#([\w-]+)"\)', source))
+        assert not sorted(asked - made), name
+    assert {"zoom-in", "zoom-out", "zoom-reset", "zoom-fit", "flow-open"} <= made

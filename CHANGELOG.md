@@ -2,6 +2,12 @@
 
 Each version below has a Git tag. Version 2 was never archived, so it has no tag.
 
+## 4.0.0rc5 (2026-12-15)
+
+- Explore has zoom: buttons, Ctrl and the mouse wheel, or fit to the box. Drag to move around.
+- **View rule tree** draws one rule by itself, with its parents on the left and its children on the right.
+- A search that finds nothing in the chosen list offers to search all rules.
+
 ## 4.0.0rc4 (2026-12-15)
 
 - Migrate shows your own rules and Wazuh's stock rules separately. With an alerts file it also counts how many of the
