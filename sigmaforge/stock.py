@@ -7,10 +7,12 @@ left every conversion asking the analyst to go and find
 `/var/ossec/ruleset/rules` first, and reporting `PARENT-UNRESOLVED` until
 they did.
 
-So the stock ruleset ships with the tool: 4,285 rules from the 163 shipped
-XML files, reduced to what resolution actually needs -- id, level, parent,
-groups, decoder, description and conditions. 119 KB gzipped, read lazily on
-first use.
+So the stock ruleset ships with the tool: 4,486 rules from the 163 shipped
+XML files, each with its own XML and the few values that looking a rule up
+needs (level, parent, groups, options). A rule is read from that XML by the
+same code that reads your files, so a stock parent means the same whether you
+loaded it or not. An earlier index kept a reduced copy instead, and lost that
+a rule looks up a CDB list.
 
 This is a *fallback*, always outranked by rules the user actually loaded. A
 SOC that has overwritten a stock rule wants its own version to win, and the
@@ -75,6 +77,9 @@ class StockIndex:
         except (OSError, ValueError):
             return cls({})
 
+    def all(self) -> List[Rule]:
+        return [r for r in map(self.get, self._raw) if r]
+
     def has(self, rule_id: str) -> bool:
         return str(rule_id) in self._raw
 
@@ -98,6 +103,17 @@ class StockIndex:
         entry = self._raw.get(key)
         if entry is None:
             return None
+        if entry.get("x"):
+            from xml.etree import ElementTree
+            from .wazuh_xml import _rule_from_element
+            rule, _ = _rule_from_element(ElementTree.fromstring(entry["x"]), list(entry.get("w", [])), str(entry.get("f", "")))
+            if entry.get("L"):              # with the log source inferred from its fields
+                rule.logsource = dict(entry["L"])
+            rule.raw["stock"] = True
+            if entry.get("i"):
+                rule.raw["logsource_inferred"] = True
+            self._cache[key] = rule
+            return rule
         rule = Rule(
             id=key,
             title=str(entry.get("t", "")),
@@ -107,7 +123,7 @@ class StockIndex:
             parent_group=str(entry.get("p", "")),
             groups=list(entry.get("G", [])),
             origin="wazuh-xml",
-            source_name="wazuh stock ruleset",
+            source_name=str(entry.get("f") or "wazuh stock ruleset"),
             logsource=dict(entry.get("L") or ({"decoder": entry["d"]} if entry.get("d") else {})),
             conditions=[_condition(c) for c in entry.get("c", [])],
             correlation=Correlation(**entry["k"]) if entry.get("k") else None,
@@ -172,7 +188,7 @@ class StockIndex:
     def resolution_scope(self, needed: List[str]) -> List[Rule]:
         """Only the stock rules a conversion actually references.
 
-        Handing the folder all 4,285 rules would make every `if_group` look
+        Handing the folder all 4,486 rules would make every `if_group` look
         ambiguous -- `syslog` alone matches hundreds -- so pull the chain for
         the ids that are genuinely referenced and nothing else.
         """

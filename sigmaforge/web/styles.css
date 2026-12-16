@@ -358,3 +358,6 @@ body.dropping #stage { outline: 3px dashed var(--accent); outline-offset: -8px; 
 .repair h2 { margin: 0; }
 #migrate-body[aria-busy="true"] { opacity: .55; cursor: progress; }
 #drawer [data-flow] { justify-self: start; }
+
+/* ------------------------------------------------------ stepping through rules */
+.steps { display: flex; align-items: center; gap: 8px; }

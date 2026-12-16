@@ -6,9 +6,10 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.0rc7-00796d?style=flat-square" alt="version: 4.0.0rc7">
+  <img src="https://img.shields.io/badge/version-4.0.0rc8-00796d?style=flat-square" alt="version: 4.0.0rc8">
   <img src="https://img.shields.io/badge/tested%20on-Wazuh%205.0.0-00796d?style=flat-square" alt="tested on: Wazuh 5.0.0">
   <img src="https://img.shields.io/badge/python-3.10%2B-51605e?style=flat-square" alt="python: 3.10+">
+  <img src="https://img.shields.io/badge/licence-GPL%20v2-51605e?style=flat-square" alt="licence: GPL v2">
   <img src="https://img.shields.io/badge/telemetry-none-51605e?style=flat-square" alt="telemetry: none">
 </p>
 
@@ -38,7 +39,7 @@ machine, in a browser, a terminal or a CI job. Your rules are not sent anywhere.
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/migrate-dark.png">
-  <img src="docs/images/migrate-light.png" alt="The Migrate page: 33.8% of the stock Wazuh 4 rules convert, with the reasons for the rest and what to change on the server first" width="100%">
+  <img src="docs/images/migrate-light.png" alt="The Migrate page: 34.0% of the stock Wazuh 4 rules convert, with the reasons for the rest and what to change on the server first" width="100%">
 </picture>
 </p>
 
@@ -56,7 +57,8 @@ Choose a folder, and every rule in it and its subfolders gets one result:
 Of the 3,808 stock Wazuh 4 rules that can alert, 1,294 convert (34.0%). Leaving out what Wazuh 5.0.0 cannot express, that
 is 60.8%. Add your `alerts.json` to see the share by real alerts, which often says more.
 
-Your own rules and Wazuh's stock rules get separate bars, because Wazuh 5 brings rules of its own.
+Your own rules and Wazuh's stock rules get separate bars, because Wazuh 5 brings rules of its own. For the same reason the
+download holds only your own rules until you choose otherwise; on the command line that is `--own-only`.
 
 Rules that test `rule.mitre.id` on Sysmon events never fire, since that is another rule's result. If your Sysmon
 configuration writes `technique_id=...` into RuleName, **Repair them** or `--sysmon-tags` makes the rules test that
@@ -72,7 +74,7 @@ instead. Without those tags the repaired rules load and stay silent.
 python tools/coverage.py out/ --telemetry archives_sample.jsonl -o coverage/ --layer --html
 ```
 
-On the Migrate page, **ATT&CK coverage** opens this for the loaded rules. The command above also writes two ATT&CK Navigator
+**ATT&CK coverage** in the menu opens this for the loaded rules. The command above also writes two ATT&CK Navigator
 layers, `gaps.csv`, `techniques.csv` and `coverage.json`; `out/` is what `migrate` wrote. Three answers stay separate: what
 rule tags claim, what rule logic observes, and what your telemetry allows.
 
@@ -111,7 +113,7 @@ Linux and macOS:
 ```bash
 git clone https://github.com/albab-42/sigmaforge.git && cd sigmaforge
 make setup && source .venv/bin/activate
-sigmaforge serve                 # http://127.0.0.1:8787
+sigmaforge serve --open          # http://127.0.0.1:8787
 ```
 
 Windows PowerShell:
@@ -121,7 +123,7 @@ git clone https://github.com/albab-42/sigmaforge.git; cd sigmaforge
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e .
-sigmaforge serve
+sigmaforge serve --open
 ```
 
 <details>
@@ -133,14 +135,18 @@ cp .env.example .env && docker compose up -d --build
 
 </details>
 
-Then collect both rule folders from your manager, so parents and exceptions resolve against your version of the stock
+No ruleset at hand? **Look around with Wazuh's own rules** on the start page loads the 4,486 stock rules that ship with
+SigmaForge.
+
+For your own, collect both rule folders from your manager, so parents and exceptions resolve against your version of the stock
 rules, and drop the archive on the page:
 
 ```bash
 sudo tar czf wazuh-rules.tar.gz -C / var/ossec/ruleset/rules var/ossec/etc/rules
 ```
 
-There is no login. Keep it on your own machine or an internal network.
+There is no login. Keep it on your own machine or an internal network. If people open it under a domain name, list that name
+in `SIGMAFORGE_ALLOWED_HOSTS`.
 
 ## Before you load the result
 
@@ -159,6 +165,7 @@ There is no login. Keep it on your own machine or an internal network.
 ```bash
 sigmaforge migrate wazuh-rules.tar.gz -o out/                          # rules, monitors and REPORT.md
 sigmaforge migrate wazuh-rules.tar.gz -o out/ --alerts alerts.json     # also weigh by real alerts
+sigmaforge migrate wazuh-rules.tar.gz -o out/ --own-only               # without Wazuh's stock rules
 sigmaforge convert local_rules.xml -t wazuh5 -o rules5.yml
 sigmaforge convert rule.yml -t wazuh-xml -o local_rules.xml
 sigmaforge lint /var/ossec/etc/rules --fail-on error
@@ -179,4 +186,13 @@ work as checks before a merge.
 | [WAZUH5.md](WAZUH5.md) | What was verified about Wazuh 5 itself |
 | [HANDOVER.md](HANDOVER.md) | Maintaining the project |
 
-SigmaForge is an independent project and is not affiliated with Wazuh or SigmaHQ.
+## Licence
+
+Copyright (C) 2026 albab-42. SigmaForge is free software under the [GNU General Public License, version 2](LICENSE), and comes
+without any warranty.
+
+It includes material from others: `config/stock_rules.json.gz` holds the rules of Wazuh 4, copyright Wazuh, Inc., under GPL
+version 2. The ATT&CK tables in `config/` are © The MITRE Corporation, reproduced under the
+[ATT&CK terms of use](https://attack.mitre.org/resources/legal-and-branding/terms-of-use/).
+
+SigmaForge is an independent project and is not affiliated with Wazuh, SigmaHQ or MITRE.

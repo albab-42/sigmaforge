@@ -9,12 +9,14 @@ same thing. Nothing is persisted, so restarting clears it.
 from __future__ import annotations
 
 import copy
+import ipaddress
 import mimetypes
 import os
+import socket
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -22,9 +24,10 @@ from starlette.concurrency import run_in_threadpool
 from . import __version__, coverage_html
 from .logtest import LogtestRunner
 from .migrate import REASONS, TARGET_VERSION
-from .service import FORMATS, Converter, Workspace, detect_format, is_decoder_file, load_order, load_settings
+from .service import (FORMATS, SOURCE_NAMES, Converter, Workspace, default_home, detect_format, is_decoder_file, load_order,
+                      load_settings)
 
-BASE_DIR = os.environ.get("SIGMAFORGE_HOME", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+BASE_DIR = default_home()
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 app = FastAPI(title="SigmaForge", version=__version__, docs_url="/api/docs", openapi_url="/api/openapi.json")
@@ -65,8 +68,36 @@ class LogtestRequest(BaseModel):
     rules_format: str = "auto"
 
 
+ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get("SIGMAFORGE_ALLOWED_HOSTS", "").split(",") if h.strip()}
+
+
+def host_allowed(header: str) -> bool:
+    """A web page anywhere can point its own domain name at 127.0.0.1 and then read this server's answers
+    (DNS rebinding). It cannot do that with an address, localhost or this machine's name."""
+    host = header.rsplit(":", 1)[0] if not header.endswith("]") and ":" in header else header
+    host = host.strip("[]").rstrip(".").lower()
+    if "." not in host and ":" not in host:
+        return bool(host)                   # localhost, or a machine name on the local network
+    if host in ALLOWED_HOSTS or host in (socket.gethostname().lower(), socket.getfqdn().lower()):
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+@app.exception_handler(Exception)
+async def unexpected(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse({"detail": f"SigmaForge hit an error it did not expect ({type(exc).__name__}). "
+                                   "The details are in the window it runs in."}, status_code=500)
+
+
 @app.middleware("http")
 async def headers(request: Request, call_next):
+    if not host_allowed(request.headers.get("host", "")):
+        return PlainTextResponse("SigmaForge does not answer to this name. Use its address, or list the name in "
+                                 "SIGMAFORGE_ALLOWED_HOSTS.", status_code=421)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     if not request.url.path.startswith("/api/docs"):
@@ -105,6 +136,8 @@ def convert(payload: ConvertRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="content is empty")
     if payload.target_format not in FORMATS:
         raise HTTPException(status_code=400, detail=f"unknown target format {payload.target_format!r}")
+    if payload.source_format not in ("auto", *SOURCE_NAMES):
+        raise HTTPException(status_code=400, detail=f"unknown source format {payload.source_format!r}")
     result = converter.convert(
         payload.content, payload.source_format, payload.target_format, payload.source_name,
         payload.start_id, fold_parents=payload.fold_parents,
@@ -166,11 +199,21 @@ async def load_archive(request: Request, replace: bool = True) -> Dict[str, Any]
         data += chunk
         if len(data) > MAX_UPLOAD:
             raise HTTPException(status_code=413, detail="the archive is larger than 64 MB")
-    try:
+    def work() -> Dict[str, Any]:
         with workspace.replacing(replace):
-            await run_in_threadpool(workspace.load_archive, bytes(data))
+            workspace.load_archive(bytes(data))
+        return workspace.summary()
+    try:
+        return await run_in_threadpool(work)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/workspace/stock")
+def load_stock() -> Dict[str, Any]:
+    """Wazuh's own Wazuh 4 rules, which ship with SigmaForge: something to look at without a ruleset at hand."""
+    with workspace.replacing():
+        workspace.load_stock()
     return workspace.summary()
 
 
@@ -195,18 +238,19 @@ def migration_rule(key: str, child_alerts: str = "both", sysmon_tags: bool = Fal
     row = next((r for r in done.rows if r["key"] == key), None)
     if row is None:
         raise HTTPException(status_code=404, detail=f"rule {key} is not loaded")
-    source = ""
+    source = wrapper = ""
     if row["format"] == "wazuh-xml":    # the last definition of an id is the one in force
         rule = next((r for r in reversed(workspace.rules) if str(r.id) == row["id"]), None)
         source = rule.raw.get("xml", "") if rule else ""
+        wrapper = "".join(f"{g}," for g in rule.raw.get("wrapper_groups") or []) if rule else ""
     why = REASONS.get(row["reason_key"])
-    return {**row, "yaml": done.rule_yaml(key), "monitor": done.monitor_json(key), "source": source,
+    return {**row, "yaml": done.rule_yaml(key), "monitor": done.monitor_json(key), "source": source, "wrapper": wrapper,
             "what": why[2] if why else "", "todo": why[3] if why else ""}
 
 
 @app.get("/api/migration/bundle")
-def migration_bundle(child_alerts: str = "both", sysmon_tags: bool = False) -> Response:
-    return Response(_migration(child_alerts, sysmon_tags).bundle(), media_type="application/zip",
+def migration_bundle(child_alerts: str = "both", sysmon_tags: bool = False, own_only: bool = False) -> Response:
+    return Response(_migration(child_alerts, sysmon_tags).bundle(own_only), media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="sigmaforge-wazuh5.zip"'})
 
 
@@ -297,6 +341,8 @@ def export(target_format: str) -> PlainTextResponse:
 
 @app.post("/api/logtest")
 def logtest(payload: LogtestRequest) -> Dict[str, Any]:
+    if len(payload.log) > 65535:
+        raise HTTPException(status_code=400, detail="that is more than 64 KB, the most Wazuh reads as one event")
     rules = workspace.rules
     if payload.rules_content:
         scratch = Workspace(converter)

@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional, Set
 
 from .graph import RuleGraph, build_graph, find_cycles
+from .logtest import NESTED_QUANTIFIER
 from .models import Rule
 
 STOCK_ID_MAX = 99999
@@ -332,7 +333,7 @@ def _check_regex(rules: List[Rule], report: LintReport) -> None:
                     report.add(code="RX003", severity="warning", rule_id=rule.id,
                                message=f"Pattern '{value}' on '{match.field}' matches anything",
                                source=rule.source_name, line=rule.line)
-                if re.search(r"\((?:[^()]*\+\)|[^()]*\*\))[+*]", value):
+                if NESTED_QUANTIFIER.search(value):
                     report.add(code="RX004", severity="warning", rule_id=rule.id,
                                message=f"Nested quantifier on '{match.field}' risks catastrophic backtracking",
                                detail=value, source=rule.source_name, line=rule.line,

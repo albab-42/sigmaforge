@@ -1,5 +1,5 @@
 /* Findings, grouped: forty rules with one mistake is one thing to learn, not forty. */
-import { $, $$, cached, esc, loaded, num, plural } from "./core.js";
+import { $, $$, cached, esc, loaded, num, plural, saveCsv } from "./core.js";
 
 const TITLES = {
   ID001: "Rule without an id", ID002: "The same id is defined twice", ID003: "Rule id is not a number",
@@ -18,8 +18,11 @@ const RANK = { info: 0, warning: 1, error: 2 };
 const WORD = { error: "Error", warning: "Warning", info: "Note" };
 const SHOWN = 50;
 
+let listed = [];           // the findings on screen
+
 export async function render() {
   const host = $("#lint-results");
+  $("#check-csv").hidden = true;
   if (!loaded()) {
     host.innerHTML = `<div class="panel empty"><b>No rules loaded</b>Load your rules with the button on the left to check them.</div>`;
     return;
@@ -31,8 +34,11 @@ export async function render() {
 
   const least = RANK[$("#sev-filter").value];
   const groups = new Map();
-  for (const f of report.findings) {
-    if (RANK[f.severity] < least) continue;
+  const q = $("#check-q").value.trim().toLowerCase();
+  listed = report.findings.filter((f) => RANK[f.severity] >= least
+    && (!q || `${f.rule_id} ${f.source} ${f.message} ${f.detail} ${TITLES[f.code] || ""}`.toLowerCase().includes(q)));
+  $("#check-csv").hidden = !listed.length;
+  for (const f of listed) {
     const key = `${f.severity}:${f.code}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(f);
@@ -54,7 +60,10 @@ export async function render() {
           <span class="muted">${esc(x.source)}${x.line ? ` line ${x.line}` : ""}</span><br>${esc(x.message)}. <span class="muted">${esc(x.detail)}${sameFix ? "" : ` ${esc(x.fix)}`}</span></div>`).join("")}
         ${list.length > SHOWN ? `<p class="muted">and ${num(list.length - SHOWN)} more</p>` : ""}
         <p class="muted">Reference: <code>${esc(f.code)}</code></p></div></details>`;
-  }).join("")}</div>` : s.checked ? `<div class="panel empty">Nothing to show at this level.</div>` : "");
+  }).join("")}</div>` : s.checked ? `<div class="panel empty">${q ? "No finding matches that." : "Nothing to show at this level."}</div>` : "");
 }
 
 $("#sev-filter").addEventListener("change", render);
+$("#check-q").addEventListener("input", render);
+$("#check-csv").addEventListener("click", () => saveCsv(["severity", "code", "rule", "file", "line", "message", "detail", "fix"],
+  listed.map((f) => [WORD[f.severity], f.code, f.rule_id, f.source, f.line, f.message, f.detail, f.fix]), "sigmaforge-findings.csv"));

@@ -405,11 +405,12 @@ class W5Target:
         if self.routes.get("fallback"):
             self.last_route_fallback = True
             return self.routes["fallback"]
-        raise Block("ROUTE-UNRESOLVED", "no route for this source ("
-                    + ", ".join(f"{k}={v}" for k, v in logsource.items() if v) + (
-                        f"; groups {list(groups)[:4]}" if groups else "")
-                    + "): add it to config/w5_routing.yml (tools/w5discover.py writes a skeleton). "
-                      "A guessed integration loads and never fires (F-028)")
+        known = [f"{k}={v}" for k, v in logsource.items() if v]
+        if groups:
+            known.append("groups " + ", ".join(list(groups)[:4]))
+        raise Block("ROUTE-UNRESOLVED", f"no route for this source ({'; '.join(known) or 'the rule names none'}): add it "
+                                        "to config/w5_routing.yml (tools/w5discover.py writes a skeleton). "
+                                        "A guessed integration loads and never fires (F-028)")
 
 
 # ------------------------------------------------------------ value building
@@ -3145,7 +3146,12 @@ def compile_all(items: List[Tuple[str, Any, str]], target: W5Target, case: str =
     results: List[Compiled] = []
     titles: Dict[str, int] = {}
     for fmt, payload, label in items:
-        res = compiler.from_sigma(payload, label) if fmt == "sigma" else compiler.from_rule(payload, fmt)
+        try:
+            res = compiler.from_sigma(payload, label) if fmt == "sigma" else compiler.from_rule(payload, fmt)
+        except (AttributeError, IndexError, KeyError, RecursionError, TypeError, ValueError) as exc:
+            # One rule of a shape nobody expected must not cost the other 4,000.
+            res = Compiled(label, fmt, problems=[f"INPUT-MALFORMED: the rule has a value of the wrong kind "
+                                                 f"({type(exc).__name__}: {exc})"])
         if res.doc is not None and not res.skipped:
             title = res.doc["metadata"]["title"]
             if title in titles:

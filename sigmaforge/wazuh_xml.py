@@ -353,7 +353,9 @@ def load_wazuh_xml(text: str, source_name: str = "", mapper=None) -> Tuple[List[
     try:
         root = ET.fromstring(_wrap(text))
     except ET.ParseError as exc:
-        return [], [], [f"XML parse error in {source_name or 'input'}: {exc}"]
+        # The wrapper adds a line, and an unclosed element is only noticed after the last one.
+        line = min(max(1, exc.position[0] - 1), text.count("\n") + 1)
+        return [], [], [f"XML parse error in {source_name or 'input'}, line {line}: {str(exc).split(': line')[0]}"]
 
     # Wazuh rule files can declare variables and use them anywhere a value
     # goes -- `<var name="MS_FREQ">8</var>` then `frequency="$MS_FREQ"`, or a
@@ -516,18 +518,20 @@ def _rule_from_element(rule_el: ET.Element, group_names: List[str], source_name:
     has_correlation = False
     os_regex_fields: List[str] = []
 
-    if rule_el.get("frequency"):
-        correlation.frequency = int(rule_el.get("frequency"))
-        has_correlation = True
-    if rule_el.get("timeframe"):
-        correlation.timeframe = int(rule_el.get("timeframe"))
-        has_correlation = True
+    unhandled: Dict[str, str] = {}
+    for name in ("frequency", "timeframe"):
+        if rule_el.get(name):
+            has_correlation = True
+            try:
+                setattr(correlation, name, int(rule_el.get(name)))
+            except ValueError:              # the rule still counts something, so it must not convert as if it did not
+                unhandled[name] = rule_el.get(name)
+                warnings.append(f"rule {rule_id}: {name} '{rule_el.get(name)}' is not a whole number")
     if rule_el.get("overwrite") == "yes":
         rule.options.append("overwrite")
     if rule_el.get("noalert") == "1":
         rule.options.append("noalert")
 
-    unhandled: Dict[str, str] = {}
     for child in _join_repeated(rule_el):
         tag = child.tag
         value = (child.text or "").strip()
@@ -649,6 +653,7 @@ def _rule_from_element(rule_el: ET.Element, group_names: List[str], source_name:
 
     if has_correlation:
         rule.correlation = correlation
+    rule_el.tail = None         # text between this rule and the next is not part of it
     rule.raw = {"xml": ET.tostring(rule_el, encoding="unicode"), "wrapper_groups": list(group_names)}
     if unhandled:
         rule.raw["unhandled_tags"] = unhandled

@@ -19,13 +19,16 @@ from __future__ import annotations
 import base64
 import json
 import os
+import pickle
 import re
 import socket
 import ssl
 import struct
+import subprocess
+import sys
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Dict, List, Optional
 
 from .models import Rule
@@ -268,6 +271,42 @@ def run_offline(log: str, rules: List[Rule]) -> LogtestResult:
     )
 
 
+OFFLINE_SECONDS = 10
+
+
+def run_offline_limited(log: str, rules: List[Rule], seconds: float = OFFLINE_SECONDS) -> LogtestResult:
+    """run_offline in a process of its own, which can be stopped.
+
+    A pattern such as (a+)+$ can need years for one line, and Python's `re` neither stops nor lets another
+    thread run meanwhile, so inside the web server it would take the whole server down.
+    """
+    home = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in (home, os.environ.get("PYTHONPATH")) if p)}
+    job = pickle.dumps((log, [replace(r, raw={}) for r in rules]))
+    try:
+        done = subprocess.run([sys.executable, "-c", "from sigmaforge.logtest import _worker; _worker()"], input=job,
+                              capture_output=True, timeout=seconds, env=env, check=True,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        slow = [str(r.id) for r in rules for m in r.conditions for v in m.values
+                if m.operator == "re" and NESTED_QUANTIFIER.search(str(v))]
+        hint = f" Look at rule {', '.join(list(dict.fromkeys(slow))[:5])}: a repeat inside a repeat." if slow else ""
+        return LogtestResult(backend="offline", ok=False, approximate=True,
+                             error=f"A pattern was still running on this line after {seconds:g} seconds, so the test was stopped.{hint}")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return LogtestResult(backend="offline", ok=False, approximate=True, error=f"the offline test could not run: {exc}")
+    return LogtestResult(**json.loads(done.stdout))
+
+
+def _worker() -> None:
+    log, rules = pickle.loads(sys.stdin.buffer.read())      # written by run_offline_limited, never by a client
+    sys.stdout.buffer.write(json.dumps(run_offline(log, rules).to_dict()).encode())
+
+
+# (a+)+ and the like. Not every slow pattern, but the usual ones; lint reports them as RX004.
+NESTED_QUANTIFIER = re.compile(r"\((?:[^()]*\+\)|[^()]*\*\))[+*]")
+
+
 def _raw_evidence(match, log: str) -> int:
     """How many characters of the line support this condition; 0 if none do.
 
@@ -358,7 +397,7 @@ class LogtestRunner:
                 if last.ok:
                     return last
             elif name == "offline":
-                return run_offline(log, rules or [])
+                return run_offline_limited(log, rules or [])
         if last is not None:
             return last
         return LogtestResult(backend=backend, ok=False, error=f"backend '{backend}' is not available")

@@ -1,5 +1,5 @@
 /* One rule, or a few, pasted in. */
-import { $, $$, api, copyText, esc, highlight, loaded, num, plural, post, saveText, store, toast } from "./core.js";
+import { $, $$, api, readText, copyText, esc, highlight, loaded, num, plural, post, saveText, store, toast } from "./core.js";
 import { droppedFiles, isRuleset, loadFiles } from "./load.js";
 
 /* Each sample shows what its source format makes hard: an inherited parent, and an OR. */
@@ -219,6 +219,17 @@ function markdown(report) {
   return out;
 }
 
+/* From the Migrate page: one rule of the loaded set, to edit and try again. */
+export function edit(text) {
+  input.value = text;
+  $("#src-format").value = "auto";
+  $("#dst-format").value = "wazuh5";
+  shown = null;
+  location.hash = "#convert";
+  options();
+  convert();
+}
+
 $("#do-convert").addEventListener("click", convert);
 input.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); convert(); } });
 $("#copy-output").addEventListener("click", () => copyText(output, "Result"));
@@ -231,7 +242,7 @@ input.addEventListener("drop", async (e) => {
   const files = await droppedFiles(e.dataTransfer);
   if (!files.length) return;
   if (isRuleset(files)) { loadFiles(files, false); return; }
-  input.value = await files[0][1].text();
+  input.value = await readText(files[0][1]);
   options();
   convert();
 });

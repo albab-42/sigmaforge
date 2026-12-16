@@ -183,6 +183,9 @@ def load_sigma(text: str) -> Tuple[List[Rule], List[str], List[str]]:
         if not detection:
             errors.append(f"'{title}': no detection block")
             continue
+        if not isinstance(detection, dict) or not isinstance(doc.get("logsource") or {}, dict):
+            errors.append(f"'{title}': `detection` and `logsource` must hold `name: value` pairs")
+            continue
         doc_warnings: List[str] = []
 
         identifiers = {k: v for k, v in detection.items() if k not in ("condition", "timeframe")}
@@ -214,7 +217,7 @@ def load_sigma(text: str) -> Tuple[List[Rule], List[str], List[str]]:
         attack_tags = [str(t) for t in (doc.get("tags") or []) if str(t).lower().startswith("attack.")]
         mitre = [t for t in attack_tags if re.fullmatch(r"attack\.t\d{4}(\.\d{3})?", t.lower())]
         tactics = [t.split(".", 1)[1].lower() for t in attack_tags if t not in mitre]
-        severity = (doc.get("level") or "medium").lower()
+        severity = str(doc.get("level") or "medium").lower()
 
         variants: List[Rule] = []
         for term_index, term in enumerate(terms):

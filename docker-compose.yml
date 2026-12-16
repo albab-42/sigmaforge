@@ -1,7 +1,7 @@
 services:
   sigmaforge:
     build: .
-    image: sigmaforge:4.0.0rc7
+    image: sigmaforge:4.0.0rc8
     container_name: sigmaforge
     restart: unless-stopped
     ports:
@@ -12,6 +12,7 @@ services:
       SIGMAFORGE_API_URL: "${WAZUH_API_URL:-}"
       SIGMAFORGE_API_USER: "${WAZUH_API_USER:-}"
       SIGMAFORGE_API_PASSWORD: "${WAZUH_API_PASSWORD:-}"
+      SIGMAFORGE_ALLOWED_HOSTS: "${SIGMAFORGE_ALLOWED_HOSTS:-}"
     volumes:
       # Config is bind-mounted so field maps and domains can be edited live.
       - ./config:/opt/sigmaforge/config

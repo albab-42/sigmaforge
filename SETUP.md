@@ -68,7 +68,8 @@ The first build takes a minute or two. Later starts are instant.
 > If your Docker is older, the command is `docker-compose` with a hyphen.
 
 **4. Open it.** Go to <http://localhost:8787> in a browser. You should see
-five items down the left side: Migrate, Convert, Explore, Check, Log test.
+six items down the left side: Migrate, Convert, Explore, Check, Log test and
+ATT&CK coverage.
 
 **5. Confirm it is actually working.** On the Convert page, click **Use a
 sample**. You should get a Wazuh 5 rule on the right and notes underneath. If you see that, you are done.
@@ -108,6 +109,8 @@ disturb anything.
 ```bash
 python3 -m venv .venv
 ```
+
+On Debian and Ubuntu this needs `sudo apt install python3-venv` first.
 
 **3. Activate it.** This step is per-terminal — you repeat it every time you
 open a new shell.
@@ -328,6 +331,11 @@ sudo systemctl enable --now sigmaforge
 sudo systemctl status sigmaforge
 ```
 
+SigmaForge answers to addresses, `localhost` and names without a dot. If
+people open it under a full domain name, such as `sigmaforge.example.org`, list
+that name in `SIGMAFORGE_ALLOWED_HOSTS`. Otherwise a web page elsewhere could
+reach it through a colleague's browser.
+
 There is no authentication in front of it, and everyone shares one loaded
 ruleset. It reads rule files and talks to
 the manager's logtest socket, so keep it on an internal network and behind
@@ -392,6 +400,9 @@ Windows Terminal (the newer app, also available from the Start menu) handles
 colour correctly and is worth using instead — the output is much easier to
 read with severity colouring.
 
+**"SigmaForge does not answer to this name"** — you opened it under a domain
+name it does not know. Use the address, or set `SIGMAFORGE_ALLOWED_HOSTS`.
+
 **Port 8787 already in use** — change it: `sigmaforge serve --port 8888`, or
 edit `SIGMAFORGE_PORT` in `.env` for Docker.
 
@@ -420,7 +431,7 @@ can, and carry it across:
 
 ```bash
 # on a machine with internet, same OS and Python version
-pip download -r requirements.txt -d wheels/
+pip download -r requirements.txt setuptools -d wheels/
 tar czf sigmaforge-offline.tar.gz sigmaforge/ wheels/
 ```
 
@@ -430,10 +441,10 @@ tar xzf sigmaforge-offline.tar.gz
 cd sigmaforge
 python3 -m venv .venv && source .venv/bin/activate
 pip install --no-index --find-links ../wheels -r requirements.txt
-pip install --no-index -e .
+pip install --no-index --find-links ../wheels -e .
 ```
 
-For Docker, `docker save sigmaforge:4.0.0rc7 | gzip > sigmaforge-image.tar.gz`
+For Docker, `docker save sigmaforge:4.0.0rc8 | gzip > sigmaforge-image.tar.gz`
 on the connected machine and `docker load < sigmaforge-image.tar.gz` on the
 isolated one.
 

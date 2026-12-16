@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
+from . import yamlio
 from .models import FieldMatch, Rule, level_to_severity
 
 
@@ -432,7 +433,7 @@ def load_wazuh5_yaml(text: str) -> Tuple[List[Rule], List[str], List[str]]:
     errors: List[str] = []
     rules: List[Rule] = []
     try:
-        documents = [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
+        documents = [d for d in yamlio.load_all(text) if isinstance(d, dict)]
     except yaml.YAMLError as exc:
         return [], [], [f"YAML parse error: {exc}"]
 
