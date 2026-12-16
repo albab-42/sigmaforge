@@ -321,9 +321,10 @@ wazuh4:
   # docker listener (decoder/docker/0): the raw action is kept in event.code; event.action is recoded.
   docker.Action: event.code
   docker.Type: orchestrator.resource.type
-  # SCA (decoder/wazuh-sca-legacy/0): Passed / Failed / Not applicable. score and
-  # previous_result have no WCS field.
+  # SCA: Passed / Failed / Not applicable. score has no WCS field. previous_result has one since
+  # content 1702, written by decoder/wazuh-sca/0 only (see partial_fields; F-089).
   sca.check.result: check.result
+  sca.check.previous_result: check.previous.result
   # FIM (decoder/wazuh-fim/0 source; Layer-1 to confirm):
   file: file.path
   syscheck.path: file.path
@@ -415,9 +416,13 @@ not_emitted:
 decoder_anchors:
   # Syslog programs: the engine sets process.name to the program on every line
   # (74 of 74 replayed sshd/su/sudo lines; F-052, F-067).
-  sshd: {process.name: sshd}
+  # OpenSSH 9.8 and later log as sshd-session and sshd-auth. Wazuh 4 reads them as sshd (prefix match
+  # on the program name) and so does decoder/system-auth/0 since content 1702 (F-089).
+  sshd: {process.name: [sshd, sshd-session, sshd-auth]}
   su: {process.name: su}
   sudo: {process.name: sudo}
+  # decoder/linux-apt-history/0 also writes package.type deb, with the command in process.name.
+  dpkg-decoder: {package.type: deb, "!process.name": "*"}
   apache-errorlog: {event.dataset: apache-error}     # 33 of 33 replayed lines
   syscheck_new_entry: {event.action: created, event.category: file}
   syscheck_deleted: {event.action: deleted, event.category: file}
@@ -457,6 +462,18 @@ verified:
 # web-accesslog: id == http.response.status_code and protocol ==
 # http.request.method on 100% of the events it decoded).
 wazuh4_by_decoder:
+  # Where the 5.0.0 final decoder/system-auth/0 (content 1702) keeps the two users (F-089; archive
+  # replay, 300 pam and 12 sudo lines, and synthetic su lines). Before this, `su`/`sudo` targets were
+  # looked up in user.name, which holds the user who ran the command.
+  pam:                         # "session opened for user X" leaves user.name empty; only related.user has X in every form
+    dstuser: related.user
+    user: related.user
+  sudo:
+    dstuser: user.effective.name
+    user: user.effective.name
+  su:
+    dstuser: user.target.name
+    user: user.target.name
   cisco-ftd:                   # read from the six 5.0.0 decoders, not replayed: none writes event.id
     event.id: event.code
   web-accesslog:
@@ -512,10 +529,21 @@ value_translations:
     field: event.action
     decoder: decoder/wazuh-vd/0
     table: {Active: vulnerability-detected, Solved: vulnerability-resolved}
+  dpkg_status:                     # the decoder reads install, upgrade and remove lines only; "status ..." lines stay unclassified
+    field: event.action
+    decoder: decoder/linux-dpkg/0
+    table: {install: package-installed, upgrade: package-updated, remove: package-uninstalled}
   sca.type:
     field: event.action
     decoder: decoder/wazuh-sca-legacy/0
     table: {check: policy-check-evaluated, summary: scan-completed}
+
+# WCS fields that only some of the events reaching an integration carry. A rule on one converts, with
+# this text as an attention note (PARTIAL-FIELD).
+partial_fields:
+  check.previous.result: >-
+    only Wazuh 5 agents send the previous result (decoder/wazuh-sca/0); for a Wazuh 4 agent the
+    legacy decoder drops it and this rule stays silent
 
 # Field names stock rules test that no Windows event carries, so a level-0 rule requiring one
 # never silences anything in 4.x either. subjectAccountName: the 47xx events name it

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.0rc6-00796d?style=flat-square" alt="version: 4.0.0rc6">
+  <img src="https://img.shields.io/badge/version-4.0.0rc7-00796d?style=flat-square" alt="version: 4.0.0rc7">
   <img src="https://img.shields.io/badge/tested%20on-Wazuh%205.0.0-00796d?style=flat-square" alt="tested on: Wazuh 5.0.0">
   <img src="https://img.shields.io/badge/python-3.10%2B-51605e?style=flat-square" alt="python: 3.10+">
   <img src="https://img.shields.io/badge/telemetry-none-51605e?style=flat-square" alt="telemetry: none">
@@ -30,8 +30,8 @@ machine, in a browser, a terminal or a CI job. Your rules are not sent anywhere.
 </p>
 
 > [!IMPORTANT]
-> This is a release candidate. Converted rules pass the rule test of a Wazuh 5.0.0 lab server, but a live finding from a
-> rule in a custom space has not been shown yet. Keep Wazuh 4 running until you have seen one on your own server.
+> This is a release candidate. Converted Windows rules raised live alerts from real agent events on a Wazuh 5.0.0 lab
+> server, after a detector was created for them by hand. Keep Wazuh 4 running until you have seen the same on your own server.
 
 ## Migrate a whole ruleset
 
@@ -53,8 +53,8 @@ Choose a folder, and every rule in it and its subfolders gets one result:
 | **Broken in Wazuh 4** | The rule cannot fire today either. |
 | **Never alerts** | Level 0 or `noalert`. Carried into the rules under it, not counted. |
 
-Of the 3,808 stock Wazuh 4 rules that can alert, 1,287 convert (33.8%). Leaving out what Wazuh 5.0.0 cannot express, that
-is 60.7%. Add your `alerts.json` to see the share by real alerts, which often says more.
+Of the 3,808 stock Wazuh 4 rules that can alert, 1,294 convert (34.0%). Leaving out what Wazuh 5.0.0 cannot express, that
+is 60.8%. Add your `alerts.json` to see the share by real alerts, which often says more.
 
 Your own rules and Wazuh's stock rules get separate bars, because Wazuh 5 brings rules of its own.
 
@@ -144,6 +144,8 @@ There is no login. Keep it on your own machine or an internal network.
 
 ## Before you load the result
 
+- **Your rules stay silent until you create a detector for them**, under Ruleset management, Detectors. Wazuh creates none
+  for custom rules.
 - **Wazuh 5.0.0 refuses a detector with more than 50 rules**, and that integration then raises nothing. The report names
   the integrations over the limit and the setting to raise.
 - **It allows 10 alerting monitors** until you raise `plugins.alerting.monitor.max_monitors`.

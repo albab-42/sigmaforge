@@ -4,7 +4,7 @@
 # the quirk is recorded here; with no profile it uses the conservative branch.
 target:
   wazuh: "5.0.0 GA"
-  measured: "2026-12-12"
+  measured: "2026-12-16"   # official 5.0.0, ruleset content 1702; quirks unchanged since 2026-12-12 (batch 900)
   host: "lab VM, 12 GB, VirtualBox"
 quirks:
   regex_doubles_backslash:

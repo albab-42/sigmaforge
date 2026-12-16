@@ -93,8 +93,8 @@ IMPLIED_EVENT = {
 # key and must equal the integration's metadata.title). These are defaults:
 # integration names are deployment-specific, so every rule is flagged
 # ROUTE-CONFIRM until config/w5_routing.yml has been checked against 5.x.
-# Verified on Wazuh 5.0.0 GA (content rc2-t1-ruleset-5): every value is a stock
-# integration title, and every Wazuh-4 decoder route was observed on the engine
+# Verified on Wazuh 5.0.0 final (content public-ruleset-5, offset 1702, 2026-12-16): every value
+# is a stock integration title, and every Wazuh-4 decoder route was observed on the engine
 # (the replayed event came out with wazuh.integration.name equal to the value).
 DEFAULT_ROUTES = {
     "product:windows": "windows", "product:linux": "linux", "product:macos": "macos",
@@ -107,7 +107,9 @@ DEFAULT_ROUTES = {
     "decoder:web-accesslog": "apache-http", "decoder:apache-errorlog": "apache-http",
     "category:web-log": "apache-http",
     "decoder:cisco-ftd": "cisco-ftd",       # read from the shipped decoders, not replayed yet
-    "decoder:syslog": "wazuh-generic-1", "decoder:json": "wazuh-generic-1",
+    "decoder:dpkg-decoder": "linux",        # decoder/linux-dpkg/0, new in content 1702 (F-089)
+    # No route for decoder:syslog or decoder:json: content 1702 removed `wazuh-generic-1`, and a
+    # line only the syslog header parser reads is unclassified, which no detector reads (F-089).
     "group:sysmon": "windows", "group:windows": "windows", "group:win_evt_channel": "windows",
     "group:sshd": "system-auth", "group:pam": "system-auth", "group:sudo": "system-auth",
     "group:audit": "auditd", "group:web": "apache-http", "group:accesslog": "apache-http",
@@ -124,11 +126,11 @@ NO_INTEGRATION = {"paloalto", "product:paloalto", "decoder:paloalto", "group:pal
                   "decoder:nginx-errorlog", "decoder:dropbear", "decoder:unix_chkpwd",
                   # Archive replay, 300 of 300 each (F-069). Generic JSON too: without an
                   # integration of its own a JSON line is not classified.
-                  "decoder:dpkg-decoder", "decoder:postfix", "decoder:postfix-warning",
+                  "decoder:postfix", "decoder:postfix-warning",
                   "decoder:freeipa", "decoder:wazuh", "decoder:json"}
 
 
-# Shipped with 5.0.0 but switched off (107 of 127). Their events are decoded as `wazuh-core`,
+# Shipped with 5.0.0 but switched off (107 of 135, content 1702). Their events are decoded as `wazuh-core`,
 # which no detector reads, until the integration is enabled in the standard policy (F-070:
 # 69 of 69 docker messages).
 DISABLED_BY_DEFAULT = set("""
@@ -237,6 +239,7 @@ class W5Target:
         self.not_emitted: Dict[str, str] = fm.get("not_emitted") or {}
         self.decoder_anchors: Dict[str, Dict[str, str]] = fm.get("decoder_anchors") or {}
         self.verified: Dict[str, bool] = fm.get("verified") or {}
+        self.partial_fields: Dict[str, str] = fm.get("partial_fields") or {}
         self.never_sent = {str(x).lower() for x in (fm.get("never_sent") or [])}
         # Target capability profile (tools/w5probe.py writes it from probes against the
         # real deployment). A quirk-dependent shortcut is taken only when the profile
@@ -2436,6 +2439,8 @@ class Compiler:
             if wcs in self.t.not_emitted:
                 raise Block("FIELD-NOT-EMITTED", f"'{name}' maps to '{wcs}', which no 5.0.0 decoder "
                                                  f"writes: {self.t.not_emitted[wcs]}")
+            if wcs in self.t.partial_fields:
+                out.note("PARTIAL-FIELD", "attention", f"'{wcs}': {self.t.partial_fields[wcs]}")
         if op == "re" and wazuh4 and wcs == "event.severity" and \
                 self.t.origin(rule.logsource or {}, _route_groups(rule)) in ONE_DIGIT_SEVERITY:
             digits = _single_digits(values)

@@ -258,12 +258,13 @@ class Migration:
             out += [f"| {m['id']} {_cell(m['title'])} | {m['alerts']:,} | {_cell(m['reason'])} |\n"
                     for m in weighed["missed"][:15]]
         out.append("\n## Before you load the rules\n\n"
-                   "1. Try them in a test space. Whether a match becomes a finding depends on your "
-                   "deployment, so confirm that one known event raises one finding.\n"
+                   "1. Try a few first. Promote them from draft to test to custom, then create a detector for them: "
+                   "Wazuh creates none for custom rules, and without one they never alert. "
+                   "Confirm that one known event raises one finding.\n"
                    "2. A parent and its child both alert in Wazuh 5. Wazuh 4 showed only the child"
                    + (", and this set was written to keep it that way.\n"
                       if self.options.get("child_alerts") == "deepest" else ".\n")
-                   + "3. A draft space holds 100 rules by default, and a detector 50. Wazuh refuses a detector above "
+                   + "3. A draft space holds 200 rules by default, and a detector 50. Wazuh refuses a detector above "
                    "its limit, and that integration then raises nothing. "
                    + ("Over 50 here: " + ", ".join(f"{o['integration']} ({o['rules']})" for o in s["over_limit"])
                       + ". Raise `plugins.security_analytics.max_rules_per_detector` first.\n"

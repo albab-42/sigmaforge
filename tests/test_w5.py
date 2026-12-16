@@ -12,6 +12,9 @@ from sigmaforge.models import FieldMatch, Rule
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = w5.W5Target(BASE)
+# The probes below are plain syslog rules. 5.0.0 final has no integration for those (F-089), so the
+# tests route them the way an operator would in config/w5_routing.yml.
+T.routes["decoder:syslog"] = "system-auth"
 
 
 def lucene_form(rx: str) -> str:

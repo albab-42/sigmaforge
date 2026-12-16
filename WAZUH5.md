@@ -29,13 +29,13 @@ Every rule is therefore flagged ROUTE-CONFIRM until config/w5_routing.yml has
 been checked against a 5.x deployment.
 
 Every detection field must exist in the Wazuh Common Schema or the rule is
-rejected. WCS is ECS 9.1 plus Wazuh fields: 2,362 fields, shipped as
+rejected. WCS is ECS 9.1 plus Wazuh fields: 2,319 fields, shipped as
 config/wcs_fields.json from wcs/stateless/events/main/docs/fields.csv. It has
 no winlog.*, no powershell.*, no process.target.*, and no fields for logon
 type, granted access, call trace or integrity level.
 
-Titles must be unique within a space, and a draft space holds 100 rules by
-default (content-manager api.md, max_rules).
+Titles must be unique within a space, and a draft space holds 200 rules by
+default (`plugins.content_manager.max_rules`, read on 5.0.0).
 
 ## Facts that decide meaning
 
@@ -113,8 +113,8 @@ every event instead of at the threshold.
 
 ## Measured on the corpora
 
-Stock Wazuh 4.x ruleset, 3,808 rules that can alert: 1,287 convert (33.8 %),
-or 60.7 % of those Wazuh 5.0.0 can express. `sigmaforge migrate` lists the rest by
+Stock Wazuh 4.x ruleset, 3,808 rules that can alert: 1,294 convert (34.0 %),
+or 60.8 % of those Wazuh 5.0.0 can express. `sigmaforge migrate` lists the rest by
 cause. The SigmaHQ and ElastAlert figures of earlier
 versions predate the current compiler and were removed; tools/w5baseline.py
 measures them again.
@@ -130,15 +130,20 @@ Tested on a 5.0.0 lab server with the alerting plugin it ships (`wazuh-indexer-a
 - One event that matches two counted rules has two findings with one `event.doc_id`. Monitors that count several rules
   count distinct events, and 12 findings of 6 events stayed below a threshold of 12.
 
-Not shown: a monitor fed by live findings of converted rules, because custom rules raised none on that server (below).
+Not shown: a monitor fed by live findings of converted rules.
 
 ## What still needs a Wazuh 5 manager
 
-107 of the 127 integrations ship disabled. A rule for a disabled integration is
+107 of the 135 integrations ship disabled (ruleset content 1702). A rule for a disabled integration is
 accepted and never fires; the migration report names the ones to enable.
 
-A detector holds at most 50 rules, and on the 5.0.0 GA build tested, rules in the
-custom space get no detector by themselves (F-034, F-038).
+A detector you create holds at most 50 rules: 50 were accepted and 51 refused
+(400). Wazuh's own detectors are exempt and hold up to 127 (F-034, F-090).
+
+Rules in the custom space get no detector by themselves, and never alert until
+you create one (F-038, F-090). With one, 45 converted Windows rules ran live on
+real agent events. The API wants the content id returned when the rule was
+posted; the `_id` in the rule search gives "No custom rules found for IDs".
 
 New field mappings should be confirmed by replaying a raw event through the
 engine and the result through the Content Manager's logtest

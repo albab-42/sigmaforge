@@ -281,5 +281,5 @@ pages.
 - The checker no longer reports Wazuh's own rules, `overwrite="yes"` as a duplicate, or rules of one group as a loop.
 - Exporting a loaded Sigma ruleset no longer changes it, and a failed load no longer clears it.
 
-On Wazuh's stock ruleset, 1,287 of the 3,808 rules that can alert convert (33.8%), or 60.7% of those Wazuh 5.0.0 can
+On Wazuh's stock ruleset, 1,294 of the 3,808 rules that can alert convert (34.0%), or 60.8% of those Wazuh 5.0.0 can
 express.
