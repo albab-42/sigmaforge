@@ -63,6 +63,25 @@ export function saveText(text, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/* A cell that starts with = + - @ would run as a formula in a spreadsheet, and rule text is untrusted. */
+export function saveCsv(head, rows, name) {
+  const cell = (v) => {
+    const text = String(v ?? "");
+    const safe = /^[=+\-@\t\r]/.test(text) && Number.isNaN(Number(text)) ? `'${text}` : text;
+    return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+  saveText("\ufeff" + [head, ...rows].map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n", name);
+}
+
+/* UTF-8, or what Windows tools write: UTF-16 from PowerShell, or the old code page. */
+export async function readText(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch (_) { return new TextDecoder("windows-1252").decode(bytes); }
+}
+
 /* Widths are set from script: the page's content policy refuses inline styles. */
 export function applySizes(root) {
   $$("[data-grow]", root).forEach((el) => { el.style.flex = `${el.dataset.grow} 1 0`; });
@@ -146,6 +165,10 @@ export function closeDrawer() {
 drawer.addEventListener("click", (e) => { if (e.target.closest(".close")) closeDrawer(); });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("#load-dialog").open) closeDrawer();
+  if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest("input, textarea, select, dialog[open]")) {
+    const find = $('.view:not([hidden]) input[type="search"]');
+    if (find) { e.preventDefault(); find.focus(); find.select(); }
+  }
 });
 export const drawerHead = (title, sub) => `<header><h2>${esc(title)}</h2>
   <button class="close" type="button" aria-label="Close">&times;</button><p>${sub}</p></header>`;

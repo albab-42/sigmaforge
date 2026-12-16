@@ -1,5 +1,5 @@
 /* Getting a ruleset in: files, a folder, an archive, or a path on the server. */
-import { $, $$, api, esc, loaded, num, plural, post, setRuleset, store, toast } from "./core.js";
+import { $, $$, api, esc, loaded, num, plural, post, readText, setRuleset, store, toast } from "./core.js";
 
 const RULE_FILE = /\.(xml|ya?ml)(\.\w+)?$/i;         // local_rules.xml.bak counts
 const ARCHIVE = /\.(zip|tar|tgz|tar\.gz)$/i;
@@ -19,6 +19,7 @@ export function loadPanel(host) {
         <button class="btn primary" type="button" data-pick="rules-folder">Choose a folder</button>
         <button class="btn" type="button" data-pick="rules-file">Choose files or an archive</button>
       </div>
+      <p class="muted">No rules at hand? <button class="link" type="button" id="try-stock">Look around with Wazuh's own rules</button></p>
       <p class="muted">A folder is read with all its subfolders. The browser may ask you to confirm an upload: the files
         go to this SigmaForge and nowhere else.</p>
       <p class="busy loading" role="status" hidden></p>
@@ -48,6 +49,7 @@ export function loadPanel(host) {
     const keepRules = keep();
     loadFiles(await droppedFiles(e.dataTransfer), keepRules);
   });
+  $("#try-stock", host).addEventListener("click", () => load(() => post("api/workspace/stock", {})));
   const path = $(".path", host);
   const go = () => {
     if (path.value.trim()) load(() => post("api/workspace/load", { paths: [path.value.trim()], replace: !keep() }));
@@ -106,7 +108,7 @@ export async function loadFiles(files, keep) {
     if (!summary && !rules.length) throw new Error(failed[0]);
     if (failed.length) toast(failed.join("; "), true);
     if (rules.length) {
-      const read = await Promise.all(rules.map(async ([name, file]) => ({ name, content: await file.text() })));
+      const read = await Promise.all(rules.map(async ([name, file]) => ({ name, content: await readText(file) })));
       summary = await post("api/workspace/load", { files: read, replace });
     }
     if (packed.length > archives.length) toast(`${plural(packed.length - archives.length, "archive")} inside the folder not opened. To use one, choose it directly.`);

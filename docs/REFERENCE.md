@@ -11,6 +11,7 @@ How the conversions work, what the checker looks for, and how to extend both. Th
 - [Domains](#domains)
 - [Layout](#layout)
 - [Tests](#tests)
+- [Security](#security)
 - [Limits](#limits)
 - [What version 4 changed](#what-version-4-changed)
 
@@ -163,7 +164,7 @@ Three backends, in priority order:
 
 - **socket** — `/var/ossec/queue/sockets/logtest`, the same interface `wazuh-logtest` uses. Only reachable from the manager. Gives real decoder output.
 - **api** — the Wazuh RESTful API's `/logtest` endpoint. Works from anywhere with credentials. Set `SIGMAFORGE_API_URL`, `SIGMAFORGE_API_USER`, `SIGMAFORGE_API_PASSWORD`.
-- **offline** — matches patterns against the raw line with no Wazuh at all. It ranks partial matches and names the conditions that failed, which is useful for spotting a case mismatch. It knows nothing about decoders, so it cannot answer the question that matters most. Every result is labelled approximate.
+- **offline** — matches patterns against the raw line with no Wazuh at all. It ranks partial matches and names the conditions that failed, which is useful for spotting a case mismatch. It knows nothing about decoders, so it cannot answer the question that matters most. Every result is labelled approximate. It stops after 10 seconds, because a pattern such as `(a+)+$` can run for years on one line.
 
 The interface leads with the decoder, not the rule, on purpose: if no decoder claims a line, every rule that reads a decoded field is unreachable, and the rule is not where the problem is.
 
@@ -213,6 +214,8 @@ sigmaforge/
   elastalert.py    ElastAlert2 rules
   graph.py         dependency graph, domain classification, blast radius
   lint.py          the checks
+  coverage.py, coverage_html.py  ATT&CK coverage and its page
+  yamlio.py        reads YAML and text from untrusted files
   logtest.py       socket / API / offline backends
   service.py       converter and workspace orchestration
   api.py           HTTP API
@@ -247,6 +250,16 @@ make test
 `tests/samples/wazuh_local_rules.xml` contains deliberate defects (a silent correlation chain, a missing timeframe, an orphan, a duplicate, a case mismatch) and the tests assert the linter finds each one. Keep it broken.
 
 Other tests keep the documents honest: every note code in the source must be explained in `DEPENDENCIES.md`.
+
+## Security
+
+- Rules, archives and log lines are untrusted input. A broken or hostile file becomes an error in the list. YAML aliases
+  that unfold into millions of values, XML entities, oversized archives and runaway patterns are refused or stopped.
+- The server sends nothing out, except to the Wazuh API you configure for log tests.
+- It listens on `127.0.0.1` unless told otherwise, and has no login. Whoever can reach it can have it read any rule file
+  the account running it can read.
+- It refuses host names it does not know, so a web page elsewhere cannot reach it through your browser. Addresses,
+  `localhost` and names without a dot are always accepted; add others to `SIGMAFORGE_ALLOWED_HOSTS`, separated by commas.
 
 ## Limits
 

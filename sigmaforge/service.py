@@ -5,9 +5,13 @@ from __future__ import annotations
 import io
 import os
 import posixpath
+import site
+import sysconfig
 import tarfile
+import threading
 import time
 import zipfile
+import zlib
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, field
@@ -16,17 +20,17 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 import yaml
 
 from . import dependencies as deps_mod
-from . import coverage, coverage_html, elastalert, inherit, logsources, migrate, sigma_io, stock, w5, wazuh5_yaml, wazuh_xml
+from . import coverage, coverage_html, elastalert, inherit, logsources, migrate, sigma_io, stock, w5, wazuh5_yaml, wazuh_xml, yamlio
 from .fieldmap import FieldMapper
 from .graph import DEFAULT_DOMAINS, build_graph, descendants
 from .lint import lint
-from .logtest import LogtestRunner
 from .models import ConversionResult, Rule
 
 # "wazuh5" writes the rules Wazuh 5.0.0 loads (w5.py). "wazuh5-yaml" is the engine asset
 # of the 5.0.0 betas, which the release does not accept; it is kept for old files only.
 FORMATS = ("sigma", "wazuh-xml", "wazuh5", "wazuh5-yaml", "elastalert2")
 LEGACY_FORMATS = {"wazuh5-yaml": "the Wazuh 5 beta asset format, which 5.0.0 does not load; use wazuh5"}
+SOURCE_NAMES = {"sigma": "Sigma", "wazuh-xml": "Wazuh 4", "elastalert2": "ElastAlert2", "wazuh5-yaml": "Wazuh 5 beta"}
 RULE_EXTENSIONS = (".yml", ".yaml", ".xml")
 ARCHIVES = (".zip", ".tar.gz", ".tgz", ".tar")
 
@@ -35,7 +39,19 @@ ARCHIVES = (".zip", ".tar.gz", ".tgz", ".tar")
 # against it, not the process's working directory: a tool run from another
 # folder used to load an empty stock index and no log-source map, and silently
 # produced different rules (precision batch 360 regeneration).
-PACKAGE_HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# `pip install .` copies the package without its neighbours, so config/ is installed under share/.
+def _package_home() -> str:
+    beside = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    installed = [os.path.join(sysconfig.get_path("data"), "share", "sigmaforge"),
+                 os.path.join(site.getuserbase(), "share", "sigmaforge")]
+    return next((d for d in [beside, *installed] if has_config(d)), beside)
+
+
+def has_config(folder: str) -> bool:
+    return os.path.exists(os.path.join(folder, "config", "wcs_fields.json"))
+
+
+PACKAGE_HOME = _package_home()
 
 
 def default_home() -> str:
@@ -126,6 +142,14 @@ class Converter:
 
     # -- reading ----------------------------------------------------------
     def read(self, text: str, source_format: str, source_name: str = "") -> Tuple[List[Rule], List[str], List[str]]:
+        """(rules, warnings, errors). Input is untrusted, so a file of the wrong shape is an error in the list."""
+        try:
+            return self._read(text, source_format, source_name)
+        except (AttributeError, IndexError, KeyError, RecursionError, TypeError) as exc:
+            return [], [], [f"SigmaForge cannot read this as {SOURCE_NAMES.get(source_format, source_format)} rules "
+                            f"({type(exc).__name__}: {exc})"]
+
+    def _read(self, text: str, source_format: str, source_name: str) -> Tuple[List[Rule], List[str], List[str]]:
         if source_format == "sigma":
             return sigma_io.load_sigma(text)
         if source_format == "wazuh-xml":
@@ -142,6 +166,8 @@ class Converter:
             return sigma_io.dump_sigma(rules, self.mapper), []
         if target_format == "wazuh-xml":
             low, high = self.settings["local_id_range"]
+            if start_id is not None and not 1 <= start_id <= high:
+                raise ValueError(f"the first rule id must be between 1 and {high} (local_id_range in config/settings.yml)")
             allocator = wazuh_xml.RuleIdAllocator(start=start_id or low, end=high)
             for rule in rules:
                 if rule.origin != "wazuh-xml":
@@ -186,7 +212,8 @@ class Converter:
 
         rules, warnings, errors = self.read(text, source_format, source_name)
         result = ConversionResult(rules=rules, warnings=list(warnings), errors=list(errors))
-        if errors and not rules:
+        if not rules:
+            result.errors = result.errors or ["no rules found in the input"]
             return result
 
         # Wazuh rules inherit from their parent; flat formats do not. Fold the
@@ -196,7 +223,7 @@ class Converter:
             fold_parents = bool(self.settings.get("fold_parents", True))
         if fold_parents and source_format == "wazuh-xml" and target_format in ("sigma", "elastalert2"):
             # Most parents are stock rules. Pull in just the chains this
-            # conversion references rather than all 4,285, or every if_group
+            # conversion references rather than all 4,486, or every if_group
             # would look ambiguous -- `syslog` alone matches hundreds.
             combined = list(scope or [])
             if len(self.stock):
@@ -336,16 +363,18 @@ def archive_members(data: bytes) -> List[Tuple[str, str]]:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             for info in archive.infolist():
                 if not info.is_dir() and keep(info.filename, info.file_size):
+                    if info.flag_bits & 1:
+                        raise ValueError("the archive has a password; unpack it first")
                     with archive.open(info) as handle:
-                        found.append((info.filename, handle.read(info.file_size + 1).decode("utf-8", "replace")))
+                        found.append((info.filename, yamlio.decode(handle.read(info.file_size + 1))))
     else:
         try:
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
                 for member in archive:
                     if member.isfile() and keep(member.name, member.size):
-                        found.append((member.name, archive.extractfile(member).read().decode("utf-8", "replace")))
-        except (tarfile.TarError, EOFError, OSError) as exc:
-            raise ValueError(f"not a readable .zip or .tar.gz: {exc}") from exc
+                        found.append((member.name, yamlio.decode(archive.extractfile(member).read())))
+        except (tarfile.TarError, EOFError, OSError, zlib.error) as exc:
+            raise ValueError("not a readable .zip or .tar.gz") from exc
     return found
 
 
@@ -374,6 +403,9 @@ class Workspace:
     loaded_at: float = 0.0
     sigma: List[Tuple[str, Dict[str, Any]]] = field(default_factory=list)   # documents as written
     _cache: Dict[str, Any] = field(default_factory=dict, repr=False)
+    # The web server answers requests in parallel. A page must not read a half-loaded ruleset, nor two
+    # pages both do the same ten seconds of work.
+    _lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def clear(self) -> None:
         self.rules, self.sources, self.errors, self.warnings, self.sigma = [], [], [], [], []
@@ -382,6 +414,12 @@ class Workspace:
     @contextmanager
     def replacing(self, replace: bool = True) -> Iterator[None]:
         """Load something new; if it yields no rule at all, keep what was there and raise ValueError."""
+        with self._lock:
+            with self._replacing(replace):
+                yield
+
+    @contextmanager
+    def _replacing(self, replace: bool) -> Iterator[None]:
         names = ("rules", "sources", "errors", "warnings", "sigma", "_cache")
         before = {n: getattr(self, n) for n in names}
         rules = 0 if replace else len(self.rules)
@@ -397,9 +435,10 @@ class Workspace:
             raise
 
     def _cached(self, key: str, make: Any) -> Any:
-        if key not in self._cache:
-            self._cache[key] = make()
-        return self._cache[key]
+        with self._lock:
+            if key not in self._cache:
+                self._cache[key] = make()
+            return self._cache[key]
 
     def load_paths(self, paths: List[str], replace: bool = True) -> None:
         if replace:
@@ -419,8 +458,11 @@ class Workspace:
             else:
                 self.errors.append(f"{path}: not found")
         for path in sorted(files, key=load_order):
-            with open(path, "r", encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
+            try:
+                text = yamlio.read_text(path)
+            except OSError as exc:
+                self.errors.append(f"{path}: {exc.strerror or exc}")
+                continue
             if not is_decoder_file(path, text):
                 self.load_text(text, os.path.basename(path))
 
@@ -430,6 +472,14 @@ class Workspace:
             self.errors.append("the archive holds no rule files (.xml, .yml, .yaml)")
         for name, text in sorted(members, key=lambda m: load_order(m[0])):
             self.load_text(text, posixpath.basename(name))
+
+    def load_stock(self) -> None:
+        """The Wazuh 4 rules that ship with SigmaForge, to look around without a ruleset at hand."""
+        rules = [copy(r) for r in self.converter.stock.all()]
+        self._cache = {}
+        self.loaded_at = time.time()
+        self.rules.extend(rules)
+        self.sources.append({"name": "Wazuh's own rules", "format": "wazuh-xml", "rules": len(rules), "errors": 0, "warnings": 0})
 
     def load_text(self, text: str, name: str, source_format: str = "auto") -> None:
         if source_format == "auto":
@@ -490,6 +540,10 @@ class Workspace:
         return descendants(self.graph(), rule_id)
 
     def summary(self) -> Dict[str, Any]:
+        with self._lock:
+            return self._summary()
+
+    def _summary(self) -> Dict[str, Any]:
         graph = self.graph()
         return {
             "sources": self.sources,

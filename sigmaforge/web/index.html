@@ -21,6 +21,7 @@
     <li><a href="#explore" data-view="explore"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8h5v4H3zM12 3h5v4h-5zM12 13h5v4h-5zM8 10h2V5h2M10 10v5h2"/></svg>Explore</a></li>
     <li><a href="#check" data-view="check"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5l1.5 1.5L7 4M3 11l1.5 1.5L7 10M10 5h7M10 11h7M3 16h14"/></svg>Check</a></li>
     <li><a href="#logtest" data-view="logtest"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3zM6 8l2 2-2 2M10 12h4"/></svg>Log test</a></li>
+    <li><a href="api/migration/coverage" id="rail-coverage" target="_blank" rel="noopener" title="Opens in a new tab"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h3v12H3zM8.5 4h3v7h-3zM14 4h3v9h-3z"/></svg>ATT&amp;CK coverage</a></li>
   </ul>
 
   <section class="ruleset" aria-label="Loaded ruleset">
@@ -48,7 +49,11 @@
             <option value="both">both alert, as in Wazuh 5</option>
             <option value="deepest">only the child, as in Wazuh 4</option>
           </select></label>
-        <a class="btn" id="open-coverage" href="api/migration/coverage" target="_blank" rel="noopener">ATT&amp;CK coverage</a>
+        <label class="field" id="opt-scope" hidden><span>Rules in the download</span>
+          <select id="download-scope">
+            <option value="own">only your own</option>
+            <option value="all">yours and Wazuh's</option>
+          </select></label>
         <a class="btn primary" id="download-bundle" href="api/migration/bundle">Download rules</a>
       </div>
     </header>
@@ -143,12 +148,15 @@
       <div><h1 id="h-check">Check the Wazuh 4 rules</h1>
         <p class="lede">Mistakes that take a detection offline without an error message.</p></div>
       <div class="actions">
+        <label class="field"><span>Find</span>
+          <input type="search" id="check-q" size="22" placeholder="id, file or text"></label>
         <label class="field"><span>Show</span>
           <select id="sev-filter">
             <option value="warning">errors and warnings</option>
             <option value="error">errors only</option>
             <option value="info">everything</option>
           </select></label>
+        <button class="btn" id="check-csv" type="button" hidden>Download as CSV</button>
       </div>
     </header>
     <div id="lint-results"></div>

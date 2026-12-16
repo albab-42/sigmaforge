@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Tuple
 import yaml
 
 from . import yamlio
-from .models import Correlation, FieldMatch, Rule, severity_to_level
+from .models import Correlation, FieldMatch, Rule
 
 
 class _NoAliasDumper(yaml.SafeDumper):

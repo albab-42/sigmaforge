@@ -2,6 +2,37 @@
 
 Each version below has a Git tag. Version 2 was never archived, so it has no tag.
 
+## 4.0.0rc8 (2026-12-17)
+
+A full test of the tool before review. What the stock rules convert to has not changed.
+
+SigmaForge now has a licence: GNU General Public License, version 2.
+
+New:
+
+- **Look around with Wazuh's own rules**, on the start page, loads the stock rules that ship with SigmaForge.
+- **Download only your own rules.** With both loaded this is now the choice you start with, since Wazuh 5 brings its own
+  version of the stock rules. Stock rules that your monitors count are included. On the command line it is `--own-only`.
+- ATT&CK coverage is in the menu. The rule panel has Previous, Next and **Edit in Convert**. `/` jumps to the search box.
+- The rule list and the Check findings can be downloaded as CSV, and Check can be searched.
+- `sigmaforge --version`, `python -m sigmaforge`, and `serve --open`. `--alerts` also reads `alerts.json.gz`.
+- The report and the Migrate page name the limit of 200 rules in the draft space when a download exceeds it.
+
+Fixed:
+
+- A rule that counts a stock rule with a CDB list, such as 80780, was converted into a search for the list's file name. The
+  stock index now holds each rule's own XML, so a parent means the same whether you loaded it or not.
+- A `frequency` or `timeframe` that is not a number stopped the whole file.
+- One malformed rule could stop a whole migration. It is now reported by itself (`INPUT-MALFORMED`).
+- Small YAML files built to unfold into millions of values hung the server. So did a runaway pattern in the offline log test,
+  which now stops after 10 seconds.
+- The server refuses host names it does not know, which closes off web pages elsewhere. If you use a domain name, add it to
+  `SIGMAFORGE_ALLOWED_HOSTS`.
+- Files in UTF-16 or Windows-1252 are read, and output in any language can be redirected on Windows.
+- `pip install .` left out the configuration. The offline installation in SETUP.md left out setuptools.
+- `migrate -o` names rule files that an earlier run left in the folder.
+- Mistakes on the command line, such as a folder given to `convert`, get one sentence instead of a traceback.
+
 ## 4.0.0rc7 (2026-12-17)
 
 Retested on the official Wazuh 5.0.0 release.

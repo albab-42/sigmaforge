@@ -1,7 +1,9 @@
 [project]
 name = "sigmaforge"
-version = "4.0.0rc7"
+version = "4.0.0rc8"
 description = "Moves Wazuh 4 rules to Wazuh 5, and converts between Wazuh, Sigma and ElastAlert2"
+license = "GPL-2.0-only"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = ["fastapi>=0.110", "uvicorn[standard]>=0.27", "pyyaml>=6.0", "pydantic>=2.5"]
 
@@ -9,7 +11,7 @@ dependencies = ["fastapi>=0.110", "uvicorn[standard]>=0.27", "pyyaml>=6.0", "pyd
 sigmaforge = "sigmaforge.cli:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -17,3 +19,33 @@ include = ["sigmaforge*"]
 
 [tool.setuptools.package-data]
 sigmaforge = ["web/*", "coverage_page.html"]
+
+# Where `pip install .` puts config/. Named one by one, so a *.local.* file of yours never lands in a wheel.
+[tool.setuptools.data-files]
+"share/sigmaforge/config" = [
+  "config/attack_coverage.json",
+  "config/attack_logsource_map.yml",
+  "config/coverage_scope.yml",
+  "config/domains.yml",
+  "config/logsources.yml",
+  "config/mitre_attack.json",
+  "config/settings.yml",
+  "config/stock_rules.json.gz",
+  "config/w5_fieldmap.yml",
+  "config/w5_fieldmap_derived.yml",
+  "config/w5_rule_overrides.yml",
+  "config/w5_target_profile.yml",
+  "config/wazuh5_fields.txt",
+  "config/wazuh5_schema.yml",
+  "config/wcs_fields.json",
+]
+"share/sigmaforge/config/fieldmaps" = [
+  "config/fieldmaps/default.yml",
+  "config/fieldmaps/email-barracuda.yml",
+  "config/fieldmaps/linux.yml",
+  "config/fieldmaps/network-firewall.yml",
+  "config/fieldmaps/sshd.yml",
+  "config/fieldmaps/suricata.yml",
+  "config/fieldmaps/sysmon.yml",
+  "config/fieldmaps/windows.yml",
+]

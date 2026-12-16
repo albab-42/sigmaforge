@@ -13,7 +13,7 @@ help:
 	@echo "make docker-run  start via docker compose"
 
 setup:
-	$(PY) -m venv .venv
+	@$(PY) -m venv .venv || { echo "On Debian and Ubuntu, first: sudo apt install python3-venv"; exit 1; }
 	.venv/bin/pip install --upgrade pip
 	.venv/bin/pip install -r requirements.txt pytest httpx
 	.venv/bin/pip install -e .
@@ -29,7 +29,7 @@ lint-rules:
 	$(PY) -m sigmaforge.cli lint $(RULES) --fail-on error
 
 docker:
-	docker build -t sigmaforge:4.0.0rc7 .
+	docker build -t sigmaforge:4.0.0rc8 .
 
 docker-run:
 	docker compose up -d --build

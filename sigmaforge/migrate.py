@@ -42,6 +42,7 @@ from .models import Rule
 CLASSES = ("converted", "monitor", "todo", "gap", "defect")
 TARGET_VERSION = "5.0.0"
 MONITOR_LIMIT = 10       # plugins.alerting.monitor.max_monitors, read from a 5.0.0 server
+DRAFT_LIMIT = 200        # plugins.content_manager.max_rules, the same
 DETECTOR_LIMIT = 50      # plugins.security_analytics.max_rules_per_detector, the 5.0.0 default
 
 # Stock 4.x file -> the 5.0.0 integration that decodes the source. A source that
@@ -67,7 +68,7 @@ FILE_INTEGRATION = {
 }
 _WINDOWS_FILE = re.compile(r"^0(5[78]|59|6[012]|8[0-9]{2}|9[14]|95)|sysmon|win")
 # Sent by the agent, not stored by the 5.0.0 decoders.
-_DROPPED_FIELDS = {"sca.score", "sca.check.previous_result", "sca.passed", "sca.failed",
+_DROPPED_FIELDS = {"sca.score", "sca.passed", "sca.failed",
                    "win.eventdata.className"}
 
 # reason key -> (class, short label, what it means, what to do)
@@ -115,7 +116,8 @@ REASONS: Dict[str, Tuple[str, str, str, str]] = {
 _BY_CODE = {"CORRELATION": "correlation", "META-RULE-REFERENCE": "meta", "CDB-LIST": "cdb",
             "W4-TAG-UNSUPPORTED": "state", "FIELD-UNSUPPORTED": "dropped", "MESSAGE-NOT-EMITTED": "message",
             "OUTCOME-NOT-EMITTED": "dropped", "VALUE-NOT-EMITTED": "dropped", "REGEX-INVALID": "pattern",
-            "LOCATION-ANCHORED": "message", "EXCEPTION-UNFOLDED": "silencer"}
+            "LOCATION-ANCHORED": "message", "EXCEPTION-UNFOLDED": "silencer",
+            "INPUT-MALFORMED": "pattern"}
 # On every rule, so it says nothing about one of them.
 _ROUTINE_NOTES = {"ROUTE-CONFIRM"}
 
@@ -140,7 +142,7 @@ def classify(result: w5.Compiled, rule: Optional[Rule], file: str) -> Tuple[str,
     groups = {g.strip() for g in (rule.groups if rule else [])}
     integration = FILE_INTEGRATION.get(stem, "")
     if "dpkg" in groups:
-        integration = ""              # replayed: dpkg.log ends unclassified (F-069)
+        integration = "linux"         # decoder/linux-dpkg/0, in the 5.0.0 ruleset since content 1702 (F-089)
     if not integration and (_WINDOWS_FILE.search(stem) or
                             any(m.field.startswith("win.") for m in (rule.conditions if rule else []))):
         integration = "windows"
@@ -188,13 +190,34 @@ class Migration:
         out["missed"] = sorted(missed, key=lambda m: -m["alerts"])[:25]
         return out
 
+    def keys_to_load(self, own_only: bool = False) -> set:
+        """Keys of the rules and monitors to load. Wazuh 5 brings its own version of the stock rules, so a site
+        mostly wants its own, plus any stock rule that one of its monitors counts."""
+        made = {r["key"] for r in self.rows if r["status"] in ("converted", "monitor")}
+        if not own_only:
+            return made
+        own = {r["key"] for r in self.rows if r["own"]} & made
+        return own | {i for r in self.rows if r["key"] in own for i in r.get("counts") or [] if i in self.docs}
+
+    def to_load(self, own_only: bool = False) -> Dict[str, Any]:
+        """What has to be done on the server for that set."""
+        keys = self.keys_to_load(own_only)
+        rows = [r for r in self.rows if r["key"] in keys]
+        rules = [r for r in rows if r["status"] == "converted"]
+        routes = collections.Counter(r["integration"] for r in rules).most_common()
+        need = collections.Counter(r["integration"] for r in rules if r["enable"]).most_common()
+        return {"rules": len(rules), "monitors": len(rows) - len(rules),
+                "confirm": sum(1 for r in rules if r["confirm"]),
+                "enable": [{"integration": k, "rules": n} for k, n in need],
+                "over_limit": [{"integration": k, "rules": n} for k, n in routes if n > DETECTOR_LIMIT]}
+
     def summary(self) -> Dict[str, Any]:
         count = collections.Counter(r["status"] for r in self.rows)
         counts = {c: count.get(c, 0) for c in CLASSES}
         can_alert = sum(counts.values())
         expressible = counts["converted"] + counts["todo"]
         reasons = collections.Counter(r["reason_key"] for r in self.rows if r["reason_key"])
-        need = collections.Counter(r["integration"] for r in self.rows if r["enable"])
+        everything = self.to_load()
         routes = collections.Counter(r["integration"] for r in self.rows if r["status"] == "converted")
         part = lambda own: {c: sum(1 for r in self.rows if r["own"] == own and r["status"] == c) for c in CLASSES}
         return {
@@ -202,13 +225,14 @@ class Migration:
             "counts": counts, "silent": count.get("silent", 0), "can_alert": can_alert,
             "share": round(100 * counts["converted"] / can_alert, 1) if can_alert else 0.0,
             "share_expressible": round(100 * counts["converted"] / expressible, 1) if expressible else 0.0,
-            "confirm": sum(1 for r in self.rows if r["status"] == "converted" and r["confirm"]),
+            "load": {"all": everything, "own": self.to_load(own_only=True)},
+            "confirm": everything["confirm"],
             "monitors": counts["monitor"], "monitor_limit": MONITOR_LIMIT,
             "reasons": [{"key": k, "class": REASONS[k][0], "label": REASONS[k][1], "what": REASONS[k][2],
                          "todo": REASONS[k][3], "rules": n} for k, n in reasons.most_common()],
-            "enable": [{"integration": k, "rules": n} for k, n in need.most_common()],
+            "enable": everything["enable"],
             "integrations": [{"integration": k, "rules": n} for k, n in routes.most_common()],
-            "over_limit": [{"integration": k, "rules": n} for k, n in routes.most_common() if n > DETECTOR_LIMIT],
+            "over_limit": everything["over_limit"], "draft_limit": DRAFT_LIMIT,
             "detector_limit": DETECTOR_LIMIT,
             "read_errors": self.read_errors, "options": self.options, "target": TARGET_VERSION,
         }
@@ -222,8 +246,9 @@ class Migration:
         return json.dumps(body, indent=2, ensure_ascii=False) + "\n" if body else ""
 
     # -- what is written to disk -------------------------------------------
-    def report_markdown(self, weighed: Optional[Dict[str, Any]] = None) -> str:
-        s, c = self.summary(), self.summary()["counts"]
+    def report_markdown(self, weighed: Optional[Dict[str, Any]] = None, own_only: bool = False) -> str:
+        s = self.summary()
+        c, load, keys = s["counts"], s["load"]["own" if own_only else "all"], self.keys_to_load(own_only)
         out = [f"# Wazuh 4 to Wazuh {TARGET_VERSION}\n\nWritten by SigmaForge {__version__}.\n\n",
                f"**{c['converted']} of the {s['can_alert']} rules that can alert convert ({s['share']}%).** "
                f"Of the rules {TARGET_VERSION} is able to express, that is {s['share_expressible']}%.\n\n",
@@ -238,6 +263,10 @@ class Migration:
                        "| | Can alert | Converted | Monitor | Carried over |\n|---|---|---|---|---|\n")
             out += [f"| {name} | {total} | {k['converted']} | {k['monitor']} | "
                     f"{100 * (k['converted'] + k['monitor']) / total:.1f}% |\n" for name, k, total in sides]
+        if own_only:
+            out.append(f"\n## What is in this folder\n\n`rules/` holds {load['rules']} rules: your own, and any stock rule that "
+                       "one of your monitors counts. Wazuh 5 has its own version of the other stock rules. The numbers above "
+                       "and `coverage.csv` cover every rule that was read.\n")
         if self.repairable:
             out.append(f"\n## Rules that test another rule's technique\n\n{self.repairable} rules test `rule.mitre.id` or "
                        "`rule.mitre.technique`, which never matches. "
@@ -266,23 +295,23 @@ class Migration:
                       if self.options.get("child_alerts") == "deepest" else ".\n")
                    + "3. A draft space holds 200 rules by default, and a detector 50. Wazuh refuses a detector above "
                    "its limit, and that integration then raises nothing. "
-                   + ("Over 50 here: " + ", ".join(f"{o['integration']} ({o['rules']})" for o in s["over_limit"])
+                   + ("Over 50 here: " + ", ".join(f"{o['integration']} ({o['rules']})" for o in load["over_limit"])
                       + ". Raise `plugins.security_analytics.max_rules_per_detector` first.\n"
-                      if s["over_limit"] else "Nothing here is over it.\n"))
-        if s["enable"]:
+                      if load["over_limit"] else "Nothing here is over it.\n"))
+        if load["enable"]:
             out.append(f"4. Enable these integrations. {TARGET_VERSION} ships them disabled, and until then the "
                        "rules load and never fire.\n\n| Integration | Rules |\n|---|---|\n")
-            out += [f"| {e['integration']} | {e['rules']} |\n" for e in s["enable"]]
-        if self.monitors:
+            out += [f"| {e['integration']} | {e['rules']} |\n" for e in load["enable"]]
+        if load["monitors"]:
             out.append("\n## Counting rules\n\nA Wazuh 5 rule judges one event, so rules that count were written as "
                        "monitors for the alerting plugin, in `monitors/`. Create each with "
                        "`POST /_plugins/_alerting/monitors`. A monitor counts the findings of the rules named here, so "
                        "load those first. It notifies nobody until you add an action.\n\n"
                        + (f"Wazuh {TARGET_VERSION} allows {MONITOR_LIMIT} monitors and refuses the rest. Raise "
-                          "`plugins.alerting.monitor.max_monitors` first.\n\n" if len(self.monitors) > MONITOR_LIMIT else "") +
+                          "`plugins.alerting.monitor.max_monitors` first.\n\n" if load["monitors"] > MONITOR_LIMIT else "") +
                        "| Rule | What it does |\n|---|---|\n")
             out += [f"| {r['id']} {_cell(r['title'])} | {_cell(r['detail'])} |\n" for r in self.rows
-                    if r["status"] == "monitor"]
+                    if r["status"] == "monitor" and r["key"] in keys]
         out.append("\n## Why rules did not convert\n\n| Reason | Rules | What to do |\n|---|---|---|\n")
         out += [f"| {r['label']} | {r['rules']} | {r['todo']} |\n" for r in s["reasons"]]
         out.append("\n## Every rule\n\nThe full list, with the reason for each, is in `coverage.csv`.\n")
@@ -300,32 +329,44 @@ class Migration:
                                                          and n["code"] not in _ROUTINE_NOTES))])
         return buffer.getvalue()
 
-    def files(self, weighed: Optional[Dict[str, Any]] = None) -> Iterable[Tuple[str, str]]:
+    def files(self, weighed: Optional[Dict[str, Any]] = None, own_only: bool = False) -> Iterable[Tuple[str, str]]:
+        keys = self.keys_to_load(own_only)
         used: Dict[str, int] = {}
         payload = []
         for key, doc in self.docs.items():
+            if key not in keys:
+                continue
             name = "".join(c if c.isalnum() or c in "-_." else "_" for c in key).strip(".") or "rule"
             # Windows and macOS file names ignore case: `A.yml` would replace `a.yml`.
             n = used[name.lower()] = used.get(name.lower(), 0) + 1
             yield f"rules/{name}{'' if n == 1 else f'_{n}'}.yml", self.rule_yaml(key)
             payload.append({"integration": f"<{doc['logsource']['product']}-integration-uuid>", "resource": doc})
-        for key, body in self.monitors.items():
+        for key in self.monitors:
+            if key not in keys:
+                continue
             yield f"monitors/{''.join(c if c.isalnum() or c in '-_' else '_' for c in key)}.json", self.monitor_json(key)
         yield "content-manager-payloads.json", json.dumps(payload, indent=1, ensure_ascii=False)
         yield "coverage.csv", self.coverage_csv()
-        yield "REPORT.md", self.report_markdown(weighed)
+        yield "REPORT.md", self.report_markdown(weighed, own_only)
 
-    def write(self, out_dir: str, weighed: Optional[Dict[str, Any]] = None) -> None:
+    def write(self, out_dir: str, weighed: Optional[Dict[str, Any]] = None, own_only: bool = False) -> List[str]:
+        """Write everything; returns rule and monitor files an earlier run left there and this one did not write."""
         os.makedirs(os.path.join(out_dir, "rules"), exist_ok=True)
-        for name, text in self.files(weighed):
+        written = set()
+        for name, text in self.files(weighed, own_only):
+            written.add(name.lower())
             os.makedirs(os.path.dirname(os.path.join(out_dir, *name.split("/"))), exist_ok=True)
             with open(os.path.join(out_dir, *name.split("/")), "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(text)
+        return [f"{folder}/{name}" for folder, kind in (("rules", ".yml"), ("monitors", ".json"))
+                if os.path.isdir(os.path.join(out_dir, folder))
+                for name in sorted(os.listdir(os.path.join(out_dir, folder)))
+                if name.endswith(kind) and f"{folder}/{name}".lower() not in written]
 
-    def bundle(self) -> bytes:
+    def bundle(self, own_only: bool = False) -> bytes:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            for name, text in self.files():
+            for name, text in self.files(own_only=own_only):
                 archive.writestr(name, text)
         return buffer.getvalue()
 

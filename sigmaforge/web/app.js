@@ -1,5 +1,5 @@
 /* Starts the page: which view is showing, the theme, and what the server says about itself. */
-import { $, $$, api, closeDrawer, onRuleset, setRuleset, toast } from "./core.js";
+import { $, $$, api, closeDrawer, loaded, onRuleset, setRuleset, toast } from "./core.js";
 import { renderState } from "./load.js";
 import * as migrate from "./migrate.js";
 import * as convert from "./convert.js";
@@ -45,6 +45,12 @@ $("#theme-toggle").addEventListener("click", () => {
 });
 dark.addEventListener("change", label);
 label();
+
+$("#rail-coverage").addEventListener("click", (e) => {
+  if (loaded()) return;
+  e.preventDefault();
+  toast("Load rules first. The page shows which ATT&CK techniques they cover.", true);
+});
 
 /* ------------------------------------------------------------------------ boot */
 (async function boot() {

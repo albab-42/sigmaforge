@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Iterable, List, Sequence
 
 TOKEN_RE = re.compile(
@@ -35,6 +35,7 @@ TOKEN_RE = re.compile(
     re.VERBOSE,
 )
 
+MAX_DEPTH = 50
 KEYWORDS = {"and", "or", "not", "of", "them"}
 
 
@@ -108,6 +109,7 @@ class _Parser:
     def __init__(self, tokens: Sequence[str]):
         self.tokens = list(tokens)
         self.i = 0
+        self.depth = 0
 
     def peek(self) -> str | None:
         return self.tokens[self.i] if self.i < len(self.tokens) else None
@@ -144,9 +146,13 @@ class _Parser:
         return nodes[0] if len(nodes) == 1 else And(tuple(nodes))
 
     def parse_not(self):
-        if self.accept("not"):
-            return Not(self.parse_not())
-        return self.parse_atom()
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise ConditionError(f"the condition is nested more than {MAX_DEPTH} levels deep")
+        try:
+            return Not(self.parse_not()) if self.accept("not") else self.parse_atom()
+        finally:
+            self.depth -= 1
 
     def parse_atom(self):
         tok = self.next()

@@ -1,6 +1,7 @@
 /* The whole ruleset at once: what converts, what is lost, what to do first. */
 import { $, $$, STATUS, api, applySizes, cached, copyText, drawerHead, esc, getMigration, highlight, loaded, migrationOptions, num,
-  openDrawer, percent, plural, statusTag, store, toast } from "./core.js";
+  openDrawer, percent, plural, saveCsv, statusTag, store, toast } from "./core.js";
+import { edit } from "./convert.js";
 import { loadPanel } from "./load.js";
 
 const body = $("#migrate-body");
@@ -8,12 +9,16 @@ const PAGE = 100;
 const CLASSES = ["converted", "monitor", "todo", "gap", "defect"];
 const view = { q: "", status: "", reason: "", confirm: false, from: "", sort: "", down: false, shown: PAGE, open: "" };
 let data = null;
+let listed = [];             // the rules in the table, all pages, in order
 let weights = null;          // { counts: Map(id -> alerts), name }
 
 function links() {
-  $("#download-bundle").href = `api/migration/bundle?${migrationOptions()}`;
-  $("#open-coverage").href = `api/migration/coverage?${migrationOptions()}`;
+  $("#download-bundle").href = `api/migration/bundle?${migrationOptions()}&own_only=${scope() === "own"}`;
+  $("#rail-coverage").href = `api/migration/coverage?${migrationOptions()}`;
 }
+/* Wazuh 5 brings its own version of the stock rules, so with both loaded the download starts as yours alone. */
+const mixed = () => Boolean(data && sum(data.summary.own) && sum(data.summary.stock));
+const scope = () => (mixed() ? $("#download-scope").value : "all");
 
 export function forget() { data = null; weights = null; Object.assign(view, { q: "", status: "", reason: "", confirm: false, from: "", sort: "", shown: PAGE, open: "" });
   store.sysmonTags = false; links(); }
@@ -37,6 +42,8 @@ export async function render() {
 
 function draw() {
   const s = data.summary;
+  $("#opt-scope").hidden = !mixed();
+  links();
   if (!s.can_alert) {
     body.innerHTML = `${readErrors(s)}<div class="panel empty"><b>None of these rules can alert</b>
       All ${plural(s.silent, "rule")} are level 0 or marked noalert, so there is nothing to convert.</div>`;
@@ -61,7 +68,7 @@ function draw() {
     ${repair(s)}
     <div class="two">
       <section class="panel"><h2>Why rules do not convert</h2>${reasons(s)}</section>
-      <section class="panel"><h2>Before you load them</h2>${firstSteps(s)}</section>
+      <section class="panel"><h2>Before you load them</h2><div id="first-steps">${firstSteps(s)}</div></section>
     </div>
     <section class="panel" id="rules-panel">
       <div class="table-tools"><h2>Rules</h2>
@@ -160,7 +167,7 @@ function reasons(s) {
       <span class="n">${num(r.rules)}</span></button>`).join("")}</div>`;
 }
 
-const listed = (items) => {
+const naming = (items) => {
   const names = items.slice(0, 4).map((i) => i.integration);
   if (items.length > 4) names.push(`${items.length - 4} more`);
   return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
@@ -168,27 +175,32 @@ const listed = (items) => {
 
 function firstSteps(s) {
   const steps = [];
-  if (s.over_limit.length) {
+  const load = s.load[scope()];
+  if (load.rules > s.draft_limit) {
+    steps.push([`Raise the limit of ${num(s.draft_limit)} rules in the draft space`,
+      `The download has ${num(load.rules)}. The setting is <code>plugins.content_manager.max_rules</code>, or load them in parts.`]);
+  }
+  if (load.over_limit.length) {
     steps.push([`Raise the limit of ${s.detector_limit} rules per detector`,
-      `${esc(s.over_limit.map((o) => `${o.integration} has ${num(o.rules)}`).join(", "))}. Above the limit Wazuh refuses the
+      `${esc(load.over_limit.map((o) => `${o.integration} has ${num(o.rules)}`).join(", "))}. Above the limit Wazuh refuses the
        detector, and that integration raises nothing. The setting is
        <code>plugins.security_analytics.max_rules_per_detector</code>.`]);
   }
-  if (s.enable.length) {
-    const n = s.enable.reduce((sum, e) => sum + e.rules, 0);
-    steps.push([`Enable ${esc(listed(s.enable))}`,
-      `Wazuh ${esc(s.target)} ships ${s.enable.length === 1 ? "this integration" : "these integrations"} switched off.
+  if (load.enable.length) {
+    const n = load.enable.reduce((sum, e) => sum + e.rules, 0);
+    steps.push([`Enable ${esc(naming(load.enable))}`,
+      `Wazuh ${esc(s.target)} ships ${load.enable.length === 1 ? "this integration" : "these integrations"} switched off.
        Until then ${plural(n, "rule")} will load and never fire.`]);
   }
-  if (s.monitors) {
-    steps.push([`Create ${plural(s.monitors, "monitor")} after the rules`,
+  if (load.monitors) {
+    steps.push([`Create ${plural(load.monitors, "monitor")} after the rules`,
       `They are in the <code>monitors</code> folder of the download and count the findings of the rules they name.
-       ${s.monitors > s.monitor_limit ? `Wazuh ${esc(s.target)} allows ${num(s.monitor_limit)} until you raise
+       ${load.monitors > s.monitor_limit ? `Wazuh ${esc(s.target)} allows ${num(s.monitor_limit)} until you raise
        <code>plugins.alerting.monitor.max_monitors</code>.` : ""}
        <button class="link" type="button" id="show-monitors">Show them</button>`]);
   }
-  if (s.confirm) {
-    steps.push([`Review ${plural(s.confirm, "rule")}`,
+  if (load.confirm) {
+    steps.push([`Review ${plural(load.confirm, "rule")}`,
       `Each rests on an assumption you can confirm, shown in its details.
        <button class="link" type="button" id="show-confirm">Show them</button>`]);
   }
@@ -213,8 +225,7 @@ function bind() {
   if ($("#row-from")) $("#row-from").addEventListener("change", (e) => filter({ from: e.target.value }));
   if ($("#toggle-repair")) $("#toggle-repair").addEventListener("click", () => { store.sysmonTags = !store.sysmonTags; optionsChanged(); });
   $("#row-reason").addEventListener("change", (e) => filter({ reason: e.target.value, status: "", confirm: false }));
-  if ($("#show-confirm")) $("#show-confirm").addEventListener("click", () => filter({ confirm: true, status: "", reason: "" }, true));
-  if ($("#show-monitors")) $("#show-monitors").addEventListener("click", () => filter({ status: "monitor", confirm: false, reason: "" }, true));
+  bindSteps();
   if ($("#pick-alerts")) $("#pick-alerts").addEventListener("click", () => {
     const input = $("#alerts-file");
     input.value = "";
@@ -226,6 +237,12 @@ function bind() {
     if (view.sort === "alerts") view.sort = "";
     draw();
   });
+}
+
+function bindSteps() {
+  const from = scope() === "own" ? "own" : "";
+  if ($("#show-confirm")) $("#show-confirm").addEventListener("click", () => filter({ from, confirm: true, status: "", reason: "" }, true));
+  if ($("#show-monitors")) $("#show-monitors").addEventListener("click", () => filter({ from, status: "monitor", confirm: false, reason: "" }, true));
 }
 
 function filter(change, scroll) {
@@ -256,6 +273,7 @@ function rows() {
   const sort = view.sort || (weights ? "alerts" : "id");
   list = list.sort(SORTS[sort]);
   if (view.down) list.reverse();
+  listed = list.map((r) => r.key);
   const head = (key, label, cls = "") => `<th class="${cls}" ${sort === key ? `aria-sort="${view.down ? "descending" : "ascending"}"` : ""}>
     <button type="button" data-sort="${key}">${label}${sort === key ? (view.down ? " ↑" : " ↓") : ""}</button></th>`;
   const host = $("#rows");
@@ -276,7 +294,12 @@ function rows() {
       ${weights ? `<td class="num">${num(weights.counts.get(r.id))}</td>` : ""}</tr>`).join("")}</tbody></table>
     <div class="more"><span>${view.confirm ? "To review: " : ""}${num(Math.min(view.shown, list.length))} of ${plural(list.length, "rule")}</span>
       ${list.length > view.shown ? `<button class="link" type="button" id="more">Show ${num(Math.min(PAGE, list.length - view.shown))} more</button>` : ""}
-      ${view.confirm ? `<button class="link" type="button" id="all-rules">Show all rules</button>` : ""}</div>`;
+      ${view.confirm ? `<button class="link" type="button" id="all-rules">Show all rules</button>` : ""}
+      <span class="push"></span><button class="link" type="button" id="save-list">Download this list as CSV</button></div>`;
+  $("#save-list").addEventListener("click", () => saveCsv(
+    ["rule", "level", "title", "file", "result", "reason", "detail", "integration", ...(weights ? ["alerts"] : [])],
+    list.map((r) => [r.id, r.level, r.title, r.file, STATUS[r.status].word, r.reason, r.detail, r.integration,
+      ...(weights ? [weights.counts.get(r.id) || 0] : [])]), "sigmaforge-rules.csv"));
   $$("[data-sort]", host).forEach((b) => b.addEventListener("click", () => {
     view.down = sort === b.dataset.sort ? !view.down : false;
     view.sort = b.dataset.sort;
@@ -304,8 +327,13 @@ export async function openRule(key) {
     mark(key);
     const confirm = r.notes.filter((n) => n.severity === "attention" && !ROUTINE.has(n.code));
     const done = r.notes.filter((n) => n.severity === "info");
+    const at = listed.indexOf(key);
     const el = openDrawer(`
       ${drawerHead(r.title, `Rule ${esc(r.id)}, level ${esc(r.level)}${r.file ? `, ${esc(r.file)}` : ""}`)}
+      ${at >= 0 && listed.length > 1 ? `<nav class="steps" aria-label="Rules in the list">
+        <button class="btn small" type="button" data-step="-1" ${at ? "" : "disabled"}>Previous</button>
+        <button class="btn small" type="button" data-step="1" ${at < listed.length - 1 ? "" : "disabled"}>Next</button>
+        <span class="muted">${num(at + 1)} of ${num(listed.length)}</span></nav>` : ""}
       <section>${statusTag(r.status)}
         ${r.status === "converted" ? `<p>Goes to the <code>${esc(r.integration)}</code> integration.</p>`
         : r.status === "monitor" ? `<p>${esc(r.detail)} A Wazuh 5 rule judges one event, so this is a monitor for the alerting plugin.</p>
@@ -317,12 +345,18 @@ export async function openRule(key) {
         <pre class="code block" tabindex="0">${highlight(r.yaml)}</pre></section>` : ""}
       ${r.monitor ? `<section><h3>Alerting monitor<span class="push"></span><button class="link" type="button" data-copy="monitor">Copy</button></h3>
         <pre class="code block" tabindex="0">${highlight(r.monitor)}</pre></section>` : ""}
-      ${r.source ? `<section><h3>Wazuh 4 rule</h3><pre class="code block" tabindex="0">${highlight(r.source)}</pre></section>` : ""}
+      ${r.source ? `<section><h3>Wazuh 4 rule<span class="push"></span><button class="link" type="button" id="edit-rule">Edit in Convert</button></h3><pre class="code block" tabindex="0">${highlight(r.source)}</pre></section>` : ""}
       ${done.length && ["converted", "monitor"].includes(r.status) ? `<section><h3>Changed in translation</h3><ul class="notes">${done.map((n) => `<li class="info">${esc(n.message)}</li>`).join("")}</ul></section>` : ""}
       ${r.format === "wazuh-xml" ? `<section><a class="btn small" href="#explore/${encodeURIComponent(r.id)}">Show what depends on it</a></section>` : ""}`,
     { closed: () => mark("") });
     const copy = $("[data-copy]", el);
     if (copy) copy.addEventListener("click", () => copyText(r[copy.dataset.copy], copy.dataset.copy === "monitor" ? "Monitor" : "Rule"));
+    if ($("#edit-rule", el)) $("#edit-rule", el).addEventListener("click", () => edit(`<group name="${esc(r.wrapper || "local,")}">\n  ${r.source.trim()}\n</group>\n`));
+    $$("[data-step]", el).forEach((b) => b.addEventListener("click", async () => {
+      await openRule(listed[listed.indexOf(key) + Number(b.dataset.step)]);
+      const again = $(`[data-step="${b.dataset.step}"]`);          // focus stays, so Enter goes on to the next
+      if (again && !again.disabled) again.focus();
+    }));
     mark(key);
   } catch (error) { toast(error.message, true); }
 }
@@ -384,4 +418,9 @@ function optionsChanged() {
   if (button) { button.disabled = true; button.textContent = "Converting…"; }
   render().finally(() => body.removeAttribute("aria-busy"));
 }
+$("#download-scope").addEventListener("change", () => {
+  links();
+  $("#first-steps").innerHTML = firstSteps(data.summary);
+  bindSteps();
+});
 $("#child-alerts").addEventListener("change", (e) => { store.childAlerts = e.target.value; optionsChanged(); });

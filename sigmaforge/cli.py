@@ -8,14 +8,20 @@ pre-merge hook for local_rules.xml.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import shutil
 import sys
 import textwrap
+import threading
+import webbrowser
 from typing import List, Optional
 
-from .service import Converter, Workspace, detect_format, load_settings
+import yaml
+
+from . import __version__, yamlio
+from .service import Converter, Workspace, default_home, has_config, load_settings
 
 BOLD, DIM, RED, YELLOW, CYAN, GREEN, RESET = (
     "\033[1m", "\033[2m", "\033[31m", "\033[33m", "\033[36m", "\033[32m", "\033[0m"
@@ -105,17 +111,22 @@ def wrap(text: str, indent: str = "", width: Optional[int] = None) -> str:
     return "\n".join(indent + line for line in lines)
 
 
+def utf8_output() -> None:
+    """Rules hold any language. A redirected stream on Windows uses the old code page and stops at the first
+    character that is not in it."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8")
+
+
 def default_base_dir() -> str:
     """Where config/ is: $SIGMAFORGE_HOME, the current folder, or the installation itself."""
-    if os.environ.get("SIGMAFORGE_HOME"):
-        return os.environ["SIGMAFORGE_HOME"]
-    if os.path.exists(os.path.join("config", "wcs_fields.json")):
-        return "."
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return "." if not os.environ.get("SIGMAFORGE_HOME") and has_config(".") else default_home()
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sigmaforge", description=__doc__.splitlines()[0])
+    parser.add_argument("--version", action="version", version=f"SigmaForge {__version__}")
     parser.add_argument("--settings", default=None, help="path to settings.yml")
     parser.add_argument("--base-dir", default=default_base_dir(), help="the folder that holds config/")
     parser.add_argument("--color", choices=["auto", "always", "never"], default="auto",
@@ -171,6 +182,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "Needs a Sysmon configuration that writes technique_id=... there")
     mig.add_argument("--case", choices=["fold", "literal"], default="fold")
     mig.add_argument("--unbound-match", choices=["message", "quarantine", "block"], default="message")
+    mig.add_argument("--own-only", action="store_true",
+                     help="write your own rules only. Wazuh 5 brings its own version of the stock rules")
     mig.add_argument("--json", action="store_true", help="print the summary as JSON")
 
     lint_cmd = sub.add_parser("lint", help="find breakage in a ruleset")
@@ -196,15 +209,18 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="start the web interface")
     serve.add_argument("--host", default=os.environ.get("SIGMAFORGE_HOST", "127.0.0.1"))
     serve.add_argument("--port", type=int, default=int(os.environ.get("SIGMAFORGE_PORT", "8787")))
-    serve.add_argument("--reload", action="store_true")
+    serve.add_argument("--open", action="store_true", help="open the page in your browser")
+    serve.add_argument("--reload", action="store_true", help="restart when the source changes, for development")
     return parser
 
 
 def _read(path: str) -> str:
     if path == "-":
-        return sys.stdin.read()
-    with open(path, "r", encoding="utf-8") as handle:
-        return handle.read()
+        raw = getattr(sys.stdin, "buffer", None)
+        return yamlio.decode(raw.read()) if raw else sys.stdin.read()
+    if os.path.isdir(path):
+        raise ValueError(f"{path} is a folder; `sigmaforge migrate {path}` converts a whole folder")
+    return yamlio.read_text(path)
 
 
 SEVERITY_HEADING = {
@@ -285,7 +301,7 @@ def cmd_deps(args, converter: Converter) -> int:
     if args.output == "-":
         print(rendered)
     else:
-        with open(args.output, "w", encoding="utf-8") as handle:
+        with open(args.output, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(rendered)
         print(paint(f"wrote {args.output}", GREEN), file=sys.stderr)
     return 1 if (args.fail_on_blocker and report.blockers) else 0
@@ -332,7 +348,7 @@ def cmd_convert(args, converter: Converter) -> int:
                              f"POST /_plugins/_alerting/monitors\n{monitor['text']}".lstrip("\n"))
     else:
         os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
-        with open(args.output, "w", encoding="utf-8") as handle:
+        with open(args.output, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(result.output)
         for monitor in result.monitors:
             path = f"{os.path.splitext(args.output)[0]}.monitor-{monitor['id']}.json"
@@ -349,7 +365,7 @@ def cmd_convert(args, converter: Converter) -> int:
     report = result.dependencies
     if report is not None and args.deps_out:
         os.makedirs(os.path.dirname(os.path.abspath(args.deps_out)), exist_ok=True)
-        with open(args.deps_out, "w", encoding="utf-8") as handle:
+        with open(args.deps_out, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(report.render_markdown())
         print(paint(f"wrote {args.deps_out}", GREEN), file=sys.stderr)
     if report is not None and not args.no_deps:
@@ -419,6 +435,9 @@ def cmd_graph(args, converter: Converter) -> int:
     nodes = {n.id: n for n in graph.nodes}
 
     if args.rule:
+        if args.rule not in nodes:
+            print(paint(f"rule {args.rule} is not in these rules", RED), file=sys.stderr)
+            return 1
         downstream = workspace.blast_radius(args.rule)
         if args.json:
             print(json.dumps({"rule": args.rule, "descendants": downstream}, indent=2))
@@ -539,11 +558,15 @@ def cmd_migrate(args, converter: Converter) -> int:
                        unbound_match=args.unbound_match, child_alerts=args.child_alerts, sysmon_tags=args.sysmon_tags)
     weighed = None
     if args.alerts:
-        with open(args.alerts, encoding="utf-8", errors="replace") as handle:
+        opener = gzip.open if args.alerts.endswith(".gz") else open
+        with opener(args.alerts, "rt", encoding="utf-8-sig", errors="replace") as handle:
             weighed = done.weigh(migrate.count_alerts(handle))
+        if not weighed["total"]:
+            print(paint(f"error  {args.alerts}: no alerts found. Use alerts.json, one alert per line, or a CSV of rule,count",
+                        RED), file=sys.stderr)
+            return 1
     s = done.summary()
-    if args.out:
-        done.write(args.out, weighed)
+    stale = done.write(args.out, weighed, args.own_only) if args.out else []
     if args.json:
         print(json.dumps({**s, "alerts": weighed} if weighed else s, indent=2))
     else:
@@ -560,19 +583,30 @@ def cmd_migrate(args, converter: Converter) -> int:
             print(f"{weighed['converted']:,} of {weighed['total']:,} alerts "
                   f"({100 * weighed['converted'] / weighed['total']:.1f}%) come from rules that convert; "
                   f"{weighed['rules_carried']} of the {weighed['rules']} rules that raised them carry over")
-        for e in s["enable"]:
+        load = s["load"]["own" if args.own_only else "all"]
+        for e in load["enable"]:
             print(paint(f"enable the {e['integration']} integration first ({e['rules']} rules)", YELLOW))
         if args.out:
-            extra = f" {len(done.monitors)} monitors," if done.monitors else ""
-            print(paint(f"wrote {args.out}: {len(done.docs)} rules,{extra} REPORT.md, coverage.csv", GREEN))
+            extra = f" {load['monitors']} monitors," if load["monitors"] else ""
+            print(paint(f"wrote {args.out}: {load['rules']} rules,{extra} REPORT.md, coverage.csv", GREEN))
+            if sum(s["own"].values()) and sum(s["stock"].values()) and not args.own_only:
+                print("Wazuh 5 brings its own version of the stock rules; --own-only writes just yours")
+    if stale:
+        print(paint(f"{len(stale)} files in {args.out} are from an earlier run and not part of this result. Delete them "
+                    f"before you load the folder: {', '.join(stale[:5])}{' ...' if len(stale) > 5 else ''}", YELLOW), file=sys.stderr)
     return 1 if workspace.errors else 0
 
 
 def cmd_serve(args, converter: Converter) -> int:
     import uvicorn
 
-    os.environ.setdefault("SIGMAFORGE_HOME", args.base_dir)
-    print(paint(f"SigmaForge on http://{args.host}:{args.port}", GREEN))
+    os.environ.setdefault("SIGMAFORGE_HOME", os.path.abspath(args.base_dir))
+    url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}"
+    print(paint(f"SigmaForge {__version__} on {url}", GREEN))
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print(paint("Anyone who can reach this port can use it: there is no login.", YELLOW))
+    if args.open:
+        threading.Timer(1.5, webbrowser.open, [url]).start()
     uvicorn.run("sigmaforge.api:app", host=args.host, port=args.port, reload=args.reload)
     return 0
 
@@ -582,10 +616,11 @@ def main(argv: List[str] | None = None) -> int:
     args = parser.parse_args(argv)
     global COLOR_MODE
     COLOR_MODE = args.color
-    settings = load_settings(args.settings) if args.settings else load_settings(
-        os.path.join(args.base_dir, "config/settings.yml")
-    )
-    converter = Converter(settings, base_dir=args.base_dir)
+    utf8_output()
+    if args.settings and not os.path.isfile(args.settings):
+        parser.error(f"--settings {args.settings}: not found")
+    if not has_config(args.base_dir):
+        parser.error(f"{os.path.abspath(args.base_dir)} has no SigmaForge config folder; check --base-dir and SIGMAFORGE_HOME")
     handlers = {
         "convert": cmd_convert,
         "deps": cmd_deps,
@@ -596,10 +631,20 @@ def main(argv: List[str] | None = None) -> int:
         "serve": cmd_serve,
     }
     try:
+        converter = Converter(load_settings(args.settings or os.path.join(args.base_dir, "config/settings.yml")),
+                              base_dir=args.base_dir)
         return handlers[args.command](args, converter)
-    except FileNotFoundError as error:
-        print(paint(f"error  {error.filename}: not found", RED), file=sys.stderr)
+    except BrokenPipeError:                     # `sigmaforge graph ... | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 1
+    except KeyboardInterrupt:
+        return 130
+    except OSError as error:
+        what = "not found" if isinstance(error, FileNotFoundError) else error.strerror or str(error)
+        print(paint(f"error  {error.filename or ''}: {what}", RED), file=sys.stderr)
+    except (ValueError, yaml.YAMLError) as error:
+        print(paint(f"error  {error}", RED), file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

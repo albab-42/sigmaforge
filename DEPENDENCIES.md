@@ -285,6 +285,15 @@ where its alerts appear and how it differs from Wazuh 4.
 own the rule. It must equal the integration's title in your deployment exactly,
 or the rule is stored where no detector reads it.
 
+`config/w5_routing.yml` does not exist until you write it. It adds to the built-in
+assignments, and the first key that matches a rule decides:
+
+```yaml
+routes:
+  "decoder:my-app": "My application"     # or product:, category:, group:
+no_integration: []                       # sources nothing in Wazuh 5 evaluates
+```
+
 ### Why a rule is not written
 
 | Code | Meaning |
@@ -317,6 +326,7 @@ or the rule is stored where no detector reads it.
 | `NEGATED-RANGE` | A negated range of status codes. |
 | `NO-CONDITIONS` | Nothing is left to match on. The rule would fire on every event. |
 | `OSMATCH-MIXED-ANCHORS` | Alternatives with and without `^` or `$` are mixed on a field that cannot express it. |
+| `INPUT-MALFORMED` | The rule holds a value of the wrong kind, such as a list where a text belongs. Only this rule is left out. |
 | `OUTCOME-NOT-EMITTED` | The rule needs the audit result, which 5.0.0 does not record for this source. |
 | `PARENT-MULTI-ROUTE` | Its parents' events belong to different integrations, and one Wazuh 5 rule runs in one. Split the rule. |
 | `PARENT-NARROWS` | A parent limits the rule in a way Wazuh 5 cannot. Without it the rule would alert too often. |
