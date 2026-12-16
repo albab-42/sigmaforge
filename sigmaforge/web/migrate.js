@@ -192,7 +192,10 @@ function firstSteps(s) {
       `Each rests on an assumption you can confirm, shown in its details.
        <button class="link" type="button" id="show-confirm">Show them</button>`]);
   }
-  steps.push(["Send one known event through a test space",
+  steps.push(["Create a detector for the rules",
+    `Wazuh ${esc(s.target)} creates none for rules in the custom space, and without one they never alert. In the dashboard:
+     Ruleset management, Detectors, Create detector.`]);
+  steps.push(["Send one known event through",
     `SigmaForge checks the rules, not your server. Confirm once that a match there becomes a finding before you rely on it.`]);
   return `<ul class="todo-list">${steps.map(([title, text]) => `<li><h3>${title}</h3><p>${text}</p></li>`).join("")}</ul>`;
 }

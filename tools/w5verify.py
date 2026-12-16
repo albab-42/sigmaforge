@@ -220,7 +220,7 @@ def synthesize(rec, t):
         # syscheck.value_name) and "!f" means "absent": neither is a value to write.
         if v == "*" or f.startswith("!"):
             continue
-        _set(ev, f, v)
+        _set(ev, f, v[0] if isinstance(v, list) else v)     # a list is "any of these": an event has one
     # F-067: these 5.0.0 decoders write no `message`; inventing one hid rules that can never fire.
     source = {"auditd": "auditd", "web-accesslog": "apache-http/apache-access", "sca": "wazuh-sca",
               "syscollector": "wazuh-it-hygiene"}.get(dec)

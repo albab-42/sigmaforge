@@ -5,8 +5,9 @@
 rules:
   "40106":
     keyword_field: message
-    integration5: wazuh-generic-1
     reason: >-
       <match> of 25 '@' (yppasswd buffer-overflow marker) is a test on the log text; in
       5.0.0 that is `message` for syslog-borne events. Windows eventchannel events carry
-      no such payload.
+      no such payload. No integration5: the final 5.0.0 content has no `wazuh-generic-1`, and no
+      detector reads lines that only the syslog header parser decodes (F-089), so it is refused
+      until you name an integration of your own here.

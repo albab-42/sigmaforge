@@ -2,6 +2,19 @@
 
 Each version below has a Git tag. Version 2 was never archived, so it has no tag.
 
+## 4.0.0rc7 (2026-12-17)
+
+Retested on the official Wazuh 5.0.0 release.
+
+- **Custom rules need a detector.** Wazuh creates none for rules in the custom space, and without one they never alert. The
+  report, the Migrate page and the documents now say so and where to create it.
+- Follows the decoder changes in the 5.0.0 ruleset: OpenSSH 9.8 program names, where `su`, `sudo` and PAM keep the target
+  user, and Debian package logs.
+- Rules on `sca.check.previous_result` convert. Only Wazuh 5 agents send that field, so they get a `PARTIAL-FIELD` note.
+- Rules that only the syslog header or plain JSON decoder reads no longer get a default integration. Wazuh removed the one
+  they used.
+- 1,294 of the 3,808 stock rules that can alert convert (34.0%), or 60.8% of those Wazuh 5.0.0 can express.
+
 ## 4.0.0rc6 (2026-12-15)
 
 - **ATT&CK coverage**, a new page opened from Migrate and a command, `tools/coverage.py`. It shows which published ATT&CK

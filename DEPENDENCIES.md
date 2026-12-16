@@ -389,6 +389,7 @@ or the rule is stored where no detector reads it.
 | `UNBOUND-QUARANTINED` | A test without a field was kept and sent to a separate integration, because it is slow. |
 | `VALUE-ANY` | A test that every event passes was dropped. |
 | `VALUE-OUTSIDE-TABLE` | One of the values is never written by 5.0.0 and can never match. |
+| `PARTIAL-FIELD` | Only some agents or decoders send this field, so the rule is silent for the others. The note says which. |
 | `VALUE-TRANSLATED` | The value was replaced by the word 5.0.0 writes for it. |
 | `W4-RATE-LIMIT` | Wazuh 4 limited how often the alert repeats. Wazuh 5 alerts every time. |
 | `WINDASH` | A flag may start with `-`, `/`, or an en, em or bar dash, as Sigma defines `windash`. Wazuh 5's own modifier covers only the first two. |

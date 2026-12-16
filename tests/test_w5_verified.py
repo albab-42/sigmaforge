@@ -7,11 +7,17 @@ rules below are synthetic.
 """
 import json
 import os, re
+
+import pytest
+
 from sigmaforge import w5, inherit
 from sigmaforge.service import Converter
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = w5.W5Target(BASE)
+# The probes below are plain syslog rules. 5.0.0 final has no integration for those (F-089), so the
+# tests route them the way an operator would in config/w5_routing.yml.
+T.routes["decoder:syslog"] = "system-auth"
 
 
 def compile_xml(xml: str):
@@ -227,8 +233,8 @@ def test_F012_rule_mitre_reference_blocks():
 
 
 def test_wcs_is_the_5_0_0_schema():
-    """The VM's events template: message/command_line are keyword, event.original is not indexed."""
-    assert T.wcs_type("message")[0] == "keyword"
+    """The live mapping of wazuh-events-v5*: message is match_only_text since 5.0.0 final, event.original is not indexed."""
+    assert T.wcs_type("message") == ("match_only_text", True)
     assert T.wcs_type("process.command_line")[0] == "keyword"
     assert T.wcs_type("event.original") == ("keyword", False)
     assert "process.tty" not in T.wcs          # object node, not a leaf, on 5.0.0
@@ -1333,7 +1339,7 @@ def test_parents_on_different_integrations_are_refused():
 <rule id="90994" level="6"><if_sid>90990,90993</if_sid><srcip>192.0.2.0/24</srcip><description>c</description></rule>"""))
     assert res["90992"].problems[0].startswith("PARENT-MULTI-ROUTE"), res["90992"].problems
     d = res["90994"].doc["detection"]          # both in system-auth: each parent keeps its own program
-    assert d["parent_1"]["process.name"] == "sshd" and d["parent_2"]["process.name"] == "sudo", d
+    assert d["parent_1"]["process.name"] == ["sshd", "sshd-session", "sshd-auth"] and d["parent_2"]["process.name"] == "sudo", d
     assert d["selection"] == {"source.ip|cidr": "192.0.2.0/24"}, d
 
 
@@ -1573,3 +1579,73 @@ def test_preflight_counts_the_padded_pattern():
                      "detection": {"s": {"process.command_line|re": "x" * n}, "condition": "s"}}
     target = T
     assert not preflight(doc(996), target) and preflight(doc(1000), target)
+
+
+# ---------------------------------------------------------------- 5.0.0 final, content 1702 (F-089)
+def _user_rule(rid, decoder, element="user"):
+    return compile_xml(group(f'''
+<rule id="{rid}" level="5"><decoded_as>{decoder}</decoded_as><{element}>^probe$</{element}>
+  <description>p</description></rule>'''))[str(rid)]
+
+
+def test_target_user_field_depends_on_the_program():
+    """decoder/system-auth/0 keeps the user who ran su/sudo in user.name and the target elsewhere;
+    "session opened for user X" no longer writes user.name at all."""
+    for n, (dec, field) in enumerate({"su": "user.target.name", "sudo": "user.effective.name",
+                                      "pam": "related.user", "sshd": "user.name"}.items()):
+        sel = _user_rule(90600 + n, dec).doc["detection"]["selection"]
+        assert [k for k in sel if "user" in k and k.split("|")[0] == field], (dec, sel)
+
+
+def test_sshd_rules_cover_the_openssh_9_8_program_names():
+    sel = _user_rule(90610, "sshd").doc["detection"]["selection"]
+    assert sel["process.name"] == ["sshd", "sshd-session", "sshd-auth"]
+
+
+def test_dpkg_status_is_read_from_the_new_decoder():
+    """decoder/linux-dpkg/0 decodes install/upgrade/remove lines; "status ..." lines stay unclassified."""
+    xml = '''<rule id="{}" level="5"><decoded_as>dpkg-decoder</decoded_as>
+<field name="dpkg_status">{}</field><description>p</description></rule>'''
+    res = compile_xml(group(xml.format(90620, "^install$") + xml.format(90621, "^status installed$")))
+    doc = res["90620"].doc
+    assert doc["logsource"]["product"] == "linux"
+    assert doc["detection"]["selection"] == {"package.type": "deb", "process.name|exists": False,
+                                             "event.action": "package-installed"}
+    assert not res["90621"].accepted
+
+
+def test_no_default_route_names_a_removed_integration():
+    """Content 1702 removed wazuh-generic-1, -2, wazuh-wodle and windows-rules."""
+    gone = {"wazuh-generic-1", "wazuh-generic-2", "wazuh-wodle", "windows-rules"}
+    assert not gone & set(w5.DEFAULT_ROUTES.values())
+    fresh = w5.W5Target(BASE)
+    if "decoder:syslog" not in fresh.routes and not fresh.routes.get("fallback"):
+        with pytest.raises(w5.Block) as e:
+            fresh.route({"decoder": "syslog"})
+        assert e.value.code == "ROUTE-UNRESOLVED"
+
+
+def test_derive_reads_both_names_of_the_lookup_function(tmp_path):
+    """The final decoders renamed get_key_in to lookup; the o365 RecordType table was lost until both were read."""
+    import sys
+    sys.path.insert(0, os.path.join(BASE, "tools"))
+    import w5derive
+    for fn in ("get_key_in", "lookup"):
+        dec = {"id": "d", "name": "decoder/probe/0", "check": "$_tmp_json.integration == 'probe'",
+               "definitions": {"tbl": {"1": "One"}},
+               "normalize": [{"map": [{"_tmp.k": "to_string($_tmp_json.probe.Kind)"},
+                                      {"event.code": f"{fn}($_tbl, $_tmp.k)"}]}]}
+        dec["definitions"]["_tbl"] = dec["definitions"].pop("tbl")
+        by = {"integration": [{"document": {"metadata": {"title": "probe"}, "decoders": ["d"]}}],
+              "decoder": [{"document": dec}]}
+        got = w5derive.derive(by, "probe", "probe", {"event.code"})["translations"]
+        assert got["probe.Kind"]["table"] == {"1": "One"}, (fn, got)
+
+
+def test_sca_previous_result_converts_and_says_which_agents_send_it():
+    res = compile_xml('<group name="sca,">' + ('''<rule id="90630" level="9">
+<field name="sca.check.result">^failed</field><field name="sca.check.previous_result">^passed</field>
+<description>p</description></rule>''') + "</group>")["90630"]
+    assert res.accepted, res.problems
+    assert any(k.startswith("check.previous.result") for k in res.doc["detection"]["selection"])
+    assert any(n.code == "PARTIAL-FIELD" and "Wazuh 4 agent" in n.message for n in res.notes)

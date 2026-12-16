@@ -98,7 +98,7 @@ def derive(by, w4_prefix, integration, wcs):
             outside[f"{w4_prefix}.{path}"] = tgt
             continue
         out[f"{w4_prefix}.{path}"] = tgt
-    # Value translations: `_tmp.x = to_string($<root>.F)` then `T = get_key_in($_table, $_tmp.x)`
+    # Value translations: `_tmp.x = to_string($<root>.F)` then `T = get_key_in($_table, $_tmp.x)` (`lookup` since content 1702)
     # with the table in the decoder's definitions. The Wazuh 4 test on F becomes
     # a test on T over the table's (finite) domain.
     translations = {}
@@ -112,7 +112,7 @@ def derive(by, w4_prefix, integration, wcs):
                     if hit.group(1).startswith(root + "."):
                         tmp_src[k] = hit.group(1)[len(root) + 1:]
         for k, v in maps_of(d):
-            hit = re.match(r"^get_key_in\(\$([A-Za-z0-9_]+),\s*\$([A-Za-z0-9_.]+)\)$", str(v).strip())
+            hit = re.match(r"^(?:get_key_in|lookup)\(\$([A-Za-z0-9_]+),\s*\$([A-Za-z0-9_.]+)\)$", str(v).strip())
             if hit and hit.group(2) in tmp_src and k in wcs:
                 table = (d.get("definitions") or {}).get(hit.group(1))
                 if isinstance(table, dict):

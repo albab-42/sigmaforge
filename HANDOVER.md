@@ -56,8 +56,10 @@ In the order you will need them.
 3. Work through the rules that alert most and do not convert. For "not mapped yet", add the field and run again. For "not possible", decide now what replaces the detection: counting rules are usually the largest loss.
 4. On the Wazuh 5 server, raise `plugins.security_analytics.max_rules_per_detector` if the report asks for it, and enable the integrations it names.
 5. Run `python tools/w5probe.py` against that server if it is not 5.0.0. It measures how the version treats missing fields and similar cases, and the compiler uses the answer.
-6. Load a few rules into a test space, send a known event and confirm one finding. Then load the rest.
-7. Keep Wazuh 4 running beside it until each important rule has fired on both.
+6. Load a few rules into the draft space and promote them to test, then to custom.
+7. Create their detector: Ruleset management > Detectors > Create detector, with space Custom, your integration, its rules, and the index `wazuh-events-v5-<category>` the events are written to. Wazuh creates none for custom rules, and without one they never alert. Through the API, name each rule by the id returned when it was created; the id shown by the rule search is refused.
+8. Send a known event and confirm one finding. Then load the rest, with at most 50 rules in each detector unless you raised the limit.
+9. Keep Wazuh 4 running beside it until each important rule has fired on both.
 
 Expect more alerts than before: Wazuh 5 alerts for the parent and the child, where Wazuh 4 showed the child. `--child-alerts deepest` avoids it.
 
