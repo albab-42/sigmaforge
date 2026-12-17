@@ -623,23 +623,27 @@ def _ea(text):
 EA_HEAD = "name: t\ntype: any\nindex: wazuh-*\nfilter:\n- query:\n    query_string:\n      query: "
 
 
-def test_D_rules_01_ea_or_query_is_blocked_not_flattened():
+def test_D_rules_01_ea_or_query_is_not_flattened():
     """An OR query used to be AND-ed term by term and reported ACCEPTED."""
     r = _ea(EA_HEAD + '"data.win.eventdata.image:*cmd.exe OR data.win.eventdata.image:*pwsh.exe"\n')
-    assert not r.accepted and any(p.startswith("EA-QUERY-UNSUPPORTED") for p in r.problems), r.problems
+    assert r.accepted, r.problems
+    assert r.doc["detection"]["selection"] == {"process.executable|endswith": ["cmd.exe", "pwsh.exe"]}
 
 
-def test_D_rules_01_ea_grouped_not_is_blocked():
-    r = _ea(EA_HEAD + '"data.win.eventdata.image:*cmd.exe AND NOT (data.win.eventdata.user:a AND x:b)"\n')
-    assert not r.accepted and any(p.startswith("EA-QUERY-UNSUPPORTED") for p in r.problems)
+def test_D_rules_01_ea_grouped_not_keeps_its_meaning():
+    r = _ea(EA_HEAD + '"data.win.eventdata.image:*cmd.exe AND NOT (data.win.eventdata.user:a AND data.win.eventdata.company:b)"\n')
+    assert r.accepted, r.problems
+    assert r.doc["detection"]["condition"] == "selection and (not match_1 or not match_2)"
 
 
 def test_D_rules_01_ea_lucene_escapes_are_unescaped_not_stripped():
     from sigmaforge import elastalert as ea
     m, _ = ea.parse_lucene(r"data.win.eventdata.image:C\:\\Windows\\bash.exe")
     assert m[0].values == ["C:\\Windows\\bash.exe"]
-    m, _ = ea.parse_lucene(r"a:/.*\.exe/")
-    assert m[0].operator == "re" and m[0].values == [r".*\.exe"]
+    m, _ = ea.parse_lucene(r"a:/.*\.exe/")             # a Lucene regex covers the whole value
+    assert m[0].operator == "endswith" and m[0].values == [".exe"]
+    m, _ = ea.parse_lucene(r"a:/b[0-9]+\.exe/")
+    assert m[0].operator == "re" and m[0].values == [r"^b[0-9]+\.exe$"]
 
 
 def test_D_rules_04_ea_cardinality_is_an_aggregation_block():

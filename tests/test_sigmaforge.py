@@ -432,10 +432,14 @@ def test_every_code_is_documented():
     import re
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    source = open(os.path.join(root, "sigmaforge", "dependencies.py"), encoding="utf-8").read()
-    doc = open(os.path.join(root, "DEPENDENCIES.md"), encoding="utf-8").read()
+    def read(name):
+        return open(os.path.join(root, *name.split("/")), encoding="utf-8").read()
 
-    in_code = set(re.findall(r'"([A-Z][A-Z0-9]+-[A-Z0-9-]+)"', source))
+    doc = read("DEPENDENCIES.md")
+    in_code = set(re.findall(r'"([A-Z][A-Z0-9]+-[A-Z0-9-]+)"', read("sigmaforge/dependencies.py")))
+    for name in ("elastalert", "lucene", "w5"):         # notes on an ElastAlert query
+        noted = set(re.findall(r'"(EA-[A-Z-]+)"', read(f"sigmaforge/{name}.py")))
+        in_code |= {c for c in noted if f"| `{c}` |" not in doc}
     in_doc = set(re.findall(r"\*\*`([A-Z][A-Z0-9]+-[A-Z0-9-]+)`\*\*", doc))
     assert in_code, "no codes found in dependencies.py"
     assert not (in_code - in_doc), f"undocumented codes: {sorted(in_code - in_doc)}"

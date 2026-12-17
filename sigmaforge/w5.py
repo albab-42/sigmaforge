@@ -51,6 +51,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import yaml
 
+from .condition import Not, Or
 from .models import FieldMatch, Rule
 
 LEVELS = ("informational", "low", "medium", "high", "critical")
@@ -1267,7 +1268,8 @@ class Compiler:
         if op in ("lt", "lte", "gt", "gte"):
             if ftype not in NUMERIC_TYPES:
                 raise Block("TYPE-MISMATCH", f"numeric comparison on '{wcs}' ({ftype})")
-            return f"{wcs}|{op}", values[0]
+            number = str(values[0]).strip()
+            return f"{wcs}|{op}", int(number) if re.fullmatch(r"-?\d+", number) else values[0]
         if op == "cidr":
             if ftype != "ip":
                 raise Block("TYPE-MISMATCH", f"cidr on '{wcs}' ({ftype}), which is not an ip field")
@@ -1771,9 +1773,9 @@ class Compiler:
         if not hits:
             # No explicit test, but fields named after a Wazuh 4 integration
             # (`gcp.jsonPayload.*`) exist only on that integration's events.
-            fams = {str(m.field).split(".", 1)[0].removeprefix("data.") for m in rule.conditions
+            fams = {str(m.field).removeprefix("data.").split(".", 1)[0] for m in rule.conditions
                     if "." in str(m.field or "")}
-            fams = {f.split(".")[0] for f in fams} & set(self.t.integration_from_wazuh4)
+            fams = fams & set(self.t.integration_from_wazuh4)
             if len(fams) == 1 and not (rule.logsource or {}).get("integration5"):
                 fam = fams.pop()
                 target = self.t.integration_from_wazuh4[fam]
@@ -1799,7 +1801,7 @@ class Compiler:
     def from_rule(self, rule: Rule, source_format: str) -> Compiled:
         label = str(rule.id or rule.title or rule.source_name)
         out = Compiled(label=label, source_format=source_format)
-        self._literal_source = source_format == "wazuh-xml"
+        self._literal_source = source_format in ("wazuh-xml", "elastalert2")    # no Sigma wildcards in their values
         self._keyword_field = None
         ov = self.t.overrides.get(label) if source_format == "wazuh-xml" else None
         if ov:
@@ -1816,10 +1818,13 @@ class Compiler:
                     raise Block("CORRELATION", f"ElastAlert type '{raw['_ea_aggregation']}' is an "
                                                "aggregation; a Wazuh 5 Sigma rule would alert on every "
                                                "matching event instead (D-rules-04)")
-                if raw.get("_ea_query_unsupported"):
-                    raise Block("EA-QUERY-UNSUPPORTED", f"the Lucene query is not a flat AND of simple "
-                                                        f"terms ({raw['_ea_query_unsupported']}); the reader "
-                                                        "would flatten it into a different rule (D-rules-01)")
+                if raw.get("_ea_error"):
+                    why, broken = raw["_ea_error"]
+                    raise Block("EA-BROKEN" if broken else "EA-QUERY-UNSUPPORTED", why)
+                for note in raw.get("_ea_notes") or []:
+                    out.note(*note)
+                out.note("EA-SOURCE", "attention", "ElastAlert searched the Wazuh 4 alerts, so it saw only events that "
+                                                   "already had an alert. This rule sees every event and can fire more often")
             if source_format == "wazuh-xml" and _silent_in_4x(rule):
                 why = "level 0" if rule.level == 0 else ("noalert=\"1\"" if "noalert" in rule.options else "<options>no_log")
                 out.skipped = (f"{why}: in Wazuh 4 this rule never alerts; it exists to be a parent or a "
@@ -1845,13 +1850,14 @@ class Compiler:
             for t in sorted(tags):
                 out.note("W4-RATE-LIMIT", "attention", f"<{t}> limits how often 4.x repeats this alert; "
                                                        "5.x alerts on every match")
-            if source_format == "wazuh-xml":
+            if source_format in ("wazuh-xml", "elastalert2"):
                 rule = self._integration_anchor(out, rule)
             if (rule.raw or {}).get("rewrite_block"):
                 raise Block(*rule.raw["rewrite_block"])
             anchors = self.t.decoder_anchors.get(str((rule.logsource or {}).get("decoder") or "")) \
-                if source_format == "wazuh-xml" else None
-            if not rule.conditions and not anchors and not (rule.raw or {}).get("parent_alternatives"):
+                if source_format in ("wazuh-xml", "elastalert2") else None
+            groups = (rule.raw or {}).get("_ea_groups") or [] if source_format == "elastalert2" else []
+            if not rule.conditions and not anchors and not groups and not (rule.raw or {}).get("parent_alternatives"):
                 raise Block("NO-CONDITIONS", "no field conditions after parent folding")
             os_regex = set((rule.raw or {}).get("os_regex_fields") or [])
             wazuh4 = source_format in ("wazuh-xml", "elastalert2")
@@ -1870,7 +1876,7 @@ class Compiler:
             if anchors:
                 out.note("DECODER-ANCHOR", "info", f"<decoded_as>{rule.logsource.get('decoder')}</decoded_as> "
                                                    f"is itself a condition; rewritten as {anchors}")
-            elif source_format == "wazuh-xml" and (rule.logsource or {}).get("decoder")                     and (rule.logsource or {}).get("decoder") not in STRUCTURED_DECODERS:
+            elif source_format in ("wazuh-xml", "elastalert2") and (rule.logsource or {}).get("decoder") and (rule.logsource or {}).get("decoder") not in STRUCTURED_DECODERS:
                 # Precision batch 395: 5301 (<decoded_as>su</decoded_as> via 5300) matched an
                 # nginx "failed" line. Only integration routing separates it from other
                 # sources, and every auth decoder (sshd, pam, su, sudo) shares system-auth.
@@ -1923,6 +1929,10 @@ class Compiler:
                 parts.append(f"not {name}")
                 if guards_needed:
                     guards[name] = [k.split("|")[0] for k in flt if "|exists" not in k]
+            for node in groups:
+                expr = self._tree(out, det, node, rule, guards)
+                if expr:
+                    parts.append(expr)
             if source_format == "wazuh-xml":
                 for i, exc in enumerate(self._exception_selections(out, rule, os_regex, wazuh4), 1):
                     # No exists-guard here: in 4.x an absent field means the child does
@@ -2017,7 +2027,8 @@ class Compiler:
                 "author": rule.author or self.author, "level": _w4_level(rule.level)
                 if source_format == "wazuh-xml" else (rule.severity or "medium"),
                 "status": "experimental", "id": "",
-                "tags": ([f"wazuh4.rule-{rule.id}"] if rule.id and source_format == "wazuh-xml" else []),
+                "tags": ([f"wazuh4.rule-{rule.id}"] if rule.id and source_format == "wazuh-xml" else list(rule.tags)
+                         if source_format == "elastalert2" else []),
                 "_mitre_ids": list(rule.mitre or []),
                 "_compliance": _w4_compliance(rule.groups),
                 "_documentation": _provenance(rule, source_format),
@@ -2029,6 +2040,55 @@ class Compiler:
             out.note(blk.code, "blocker", blk.message)
             out.problems.append(f"{blk.code}: {blk.message}")
         return out
+
+    def _tree(self, out: Compiled, det: Dict[str, Any], node: Any, rule: Rule, guards: Dict[str, List[str]]) -> str:
+        """Write a tree of field tests (lucene.py) into `det`; returns its condition, "" when always true."""
+        def add(sel: Dict[str, Any]) -> str:
+            name = next((n for n, s in det.items() if s == sel), None)
+            if name is None:
+                name = f"match_{1 + sum(n.startswith('match_') for n in det)}"
+                det[name] = sel
+            return name
+
+        def test(m: FieldMatch) -> Optional[Dict[str, Any]]:
+            entry = self._ir_entry(out, m, rule, set(), True)
+            if entry is None:
+                return None
+            if entry[0] == "__range__":
+                fld, low, high = entry[1]
+                return {f"{fld}|gte": low, f"{fld}|lte": high}
+            return {entry[0]: entry[1]}
+
+        if isinstance(node, Not):
+            sel = test(node.node)
+            if sel is None:
+                raise Block("NEVER-TRUE", f"it excludes every event its source writes ('{node.node.field}')")
+            if len(sel) > 1:
+                raise Block("NEGATED-RANGE", f"negated range on '{node.node.field}'")
+            name = add(sel)
+            fields = [k.split("|")[0] for k in sel if "|exists" not in k]
+            if fields:
+                guards[name] = fields
+            return f"not {name}"
+        if isinstance(node, FieldMatch):
+            sel = test(node)
+            return add(sel) if sel else ""
+        if isinstance(node, Or):
+            exprs = [self._tree(out, det, n, rule, guards) for n in node.nodes]
+            return "" if "" in exprs else "(" + " or ".join(dict.fromkeys(exprs)) + ")"
+        merged: Dict[str, Any] = {}
+        exprs = []
+        for n in node.nodes:
+            if isinstance(n, FieldMatch):
+                sel = test(n) or {}
+                if not set(sel) & set(merged):
+                    merged.update(sel)
+                    continue
+                exprs.append(add(sel))
+            else:
+                exprs.append(self._tree(out, det, n, rule, guards))
+        exprs = ([add(merged)] if merged else []) + [e for e in exprs if e]
+        return exprs[0] if len(exprs) == 1 else "(" + " and ".join(exprs) + ")" if exprs else ""
 
     def _field_scope(self, out: Compiled, det: Dict[str, Any], ls: Dict[str, str],
                      product: str) -> Dict[str, str]:
@@ -2372,6 +2432,9 @@ class Compiler:
                                               "or PCRE2, and the two read it differently")
             flavor = "pcre2"
 
+        if wazuh4 and rule.origin == "elastalert2" and low.split(".")[0] == "rule":
+            raise Block("EA-RULE-REFERENCE", f"it looks for alerts by '{name}'"
+                        + (f" {', '.join(values[:5])}" if op == "equals" else ""))
         if wazuh4 and low in META_RULE_FIELDS:
             raise Block("META-RULE-REFERENCE", f"'{name}' tests another rule's metadata; a Wazuh 5 rule "
                                                 "evaluates events, not other rules' alerts")
@@ -2385,6 +2448,12 @@ class Compiler:
         if wazuh4 and bare in self.t.value_translations:
             return self._translate(out, name, self.t.value_translations[bare], values, op, flavor)
         if wazuh4 and low == "win.system.channel":
+            if rule.origin == "elastalert2" and not set(values) <= set(self.t.channel_to_dataset):
+                # Matched against the channels 5.0.0 decodes; only a test that picks exactly one is certain.
+                rxs = [re.compile(v if op == "re" else {"equals": "^{}$", "contains": "{}", "startswith": "^{}",
+                                                        "endswith": "{}$"}.get(op, "^$").format(re.escape(v)), re.I) for v in values]
+                found = [c for c in self.t.channel_to_dataset if any(r.search(c) for r in rxs)]
+                values = found if len(found) == 1 else values
             return self._channel(out, values)
         if wazuh4 and low == "win.system.providername":
             if op == "re" and flavor == "osregex" and all(v in ("\\.+", "\\.*", ".+") for v in values):
@@ -2437,6 +2506,11 @@ class Compiler:
                 if len(frags) != 1:
                     raise Block("HASH-AMBIGUOUS", "hash values span several algorithms")
                 return next(iter(frags[0].items()))
+            if wazuh4 and low == "win.eventdata.initiated":
+                vmap = self.t.value_maps.get("Initiated") or {}
+                if op != "equals" or not set(values) <= set(vmap):
+                    raise Block("VALUE-TRANSLATION", f"'{name}' is stored as a direction; only true or false can be tested")
+                values = [vmap[v] for v in values]
             if wcs in self.t.not_emitted:
                 raise Block("FIELD-NOT-EMITTED", f"'{name}' maps to '{wcs}', which no 5.0.0 decoder "
                                                  f"writes: {self.t.not_emitted[wcs]}")
@@ -2451,7 +2525,7 @@ class Compiler:
                                                         "from the decoder source, not yet confirmed by replay")
                 return self.match(out, wcs, "equals", digits, ci=False)
         if op == "re":
-            ci = flavor == "osregex" and OSREGEX_CASE_INSENSITIVE
+            ci = flavor == "osregex" and OSREGEX_CASE_INSENSITIVE or flavor == "pcre2-ci"
             return self.match(out, wcs, "re", values, ci=ci,
                               flavor="osregex" if flavor == "osregex" else "pcre")
         if flavor == "osmatch" or (op == "contains" and name in ("_keyword", "full_log")):
@@ -2501,7 +2575,7 @@ class Compiler:
                                                      "values are queryable")
                 return key, rx if len(rx) > 1 else rx[0]
             return self.match(out, wcs, "contains", values, ci=ci)
-        return self.match(out, wcs, op, values, ci=False)
+        return self.match(out, wcs, op, values, ci=flavor == "ci")
 
     def _channel(self, out: Compiled, values: List[str]) -> Tuple[str, Any]:
         datasets = []

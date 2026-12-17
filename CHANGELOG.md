@@ -2,6 +2,32 @@
 
 Each version below has a Git tag. Version 2 was never archived, so it has no tag.
 
+## 4.0.0rc9 (2026-12-17)
+
+ElastAlert2 rules convert properly. What Wazuh 4 and Sigma rules convert to has not changed.
+
+New:
+
+- The reader understands whole ElastAlert2 filters: OR, NOT, brackets, value groups, wildcards, regexes and ranges in Lucene
+  queries, and the usual query filters around them. Before, it read plain AND queries and refused the rest. It was checked
+  against a real indexer ([WAZUH5.md](WAZUH5.md)).
+- `frequency` rules become an alerting monitor plus a rule for the single event it counts. One that counts the alerts of a
+  Wazuh 4 rule counts the findings of its converted version.
+- `blacklist` and `whitelist` rules with their values in the rule.
+- The log source is taken from the fields, so Windows rules no longer fail for lack of one.
+- Rules that cannot have worked are named as such, with the place in the query. Where the meaning is plain, such as `-query:`
+  instead of `filter:`, they are converted as meant and marked for review.
+- Wazuh 4 rules that count over all agents (`global_frequency`) become monitors too.
+
+Fixed:
+
+- Only the first query of an ElastAlert2 `filter:` list was read. The others were dropped without a word.
+- ElastAlert2 rules converted to Wazuh 4 XML tested `data.win...`, where Wazuh 4 rules need `win...`, and never matched.
+- A Lucene regex covers the whole value. It was read as a search inside the value.
+- The severity of an ElastAlert2 rule ignored its `priority`.
+- ElastAlert2 rules whose query was not understood were still written in the Sigma and Wazuh 4 formats, without the part that
+  was missing. They are refused now.
+
 ## 4.0.0rc8 (2026-12-17)
 
 A full test of the tool before review. What the stock rules convert to has not changed.

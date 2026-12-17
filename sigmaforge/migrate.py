@@ -109,6 +109,13 @@ REASONS: Dict[str, Tuple[str, str, str, str]] = {
              "fires in Wazuh 4 either.",
              "If it runs on Sysmon events, SigmaForge can test Sysmon's own RuleName instead: turn on the repair on the "
              "Migrate page, or use --sysmon-tags. Otherwise delete it."),
+    "alert": ("gap", "Looks for another rule's alert",
+              "ElastAlert searched the Wazuh 4 alerts and this rule picks them by rule number or group. Wazuh 5 rules "
+              "judge events, not alerts.",
+              "Convert the Wazuh 4 rule it names. If the ElastAlert rule only repeated that alert, nothing is lost."),
+    "broken": ("defect", "Does not work as written",
+               "ElastAlert or the indexer refuses this rule, or reads it as something else than it says.",
+               "Correct the rule first, then convert it again."),
     "pattern": ("todo", "Pattern not understood",
                 "SigmaForge could not translate the pattern. It may also be invalid in Wazuh 4.",
                 "Check the pattern with wazuh-logtest, then write it more simply."),
@@ -117,9 +124,10 @@ _BY_CODE = {"CORRELATION": "correlation", "META-RULE-REFERENCE": "meta", "CDB-LI
             "W4-TAG-UNSUPPORTED": "state", "FIELD-UNSUPPORTED": "dropped", "MESSAGE-NOT-EMITTED": "message",
             "OUTCOME-NOT-EMITTED": "dropped", "VALUE-NOT-EMITTED": "dropped", "REGEX-INVALID": "pattern",
             "LOCATION-ANCHORED": "message", "EXCEPTION-UNFOLDED": "silencer",
-            "INPUT-MALFORMED": "pattern"}
+            "INPUT-MALFORMED": "pattern", "EA-BROKEN": "broken", "EA-RULE-REFERENCE": "alert", "NEVER-TRUE": "broken",
+            "EA-QUERY-UNSUPPORTED": "pattern"}
 # On every rule, so it says nothing about one of them.
-_ROUTINE_NOTES = {"ROUTE-CONFIRM"}
+_ROUTINE_NOTES = {"ROUTE-CONFIRM", "EA-SOURCE"}
 
 
 # Wazuh names its rule files 0015-ossec_rules.xml. Everything else is the site's own.
@@ -144,7 +152,7 @@ def classify(result: w5.Compiled, rule: Optional[Rule], file: str) -> Tuple[str,
     if "dpkg" in groups:
         integration = "linux"         # decoder/linux-dpkg/0, in the 5.0.0 ruleset since content 1702 (F-089)
     if not integration and (_WINDOWS_FILE.search(stem) or
-                            any(m.field.startswith("win.") for m in (rule.conditions if rule else []))):
+                            any(m.field.removeprefix("data.").startswith("win.") for m in (rule.conditions if rule else []))):
         integration = "windows"
 
     reason = _BY_CODE.get(code, "")
@@ -194,9 +202,7 @@ class Migration:
         """Keys of the rules and monitors to load. Wazuh 5 brings its own version of the stock rules, so a site
         mostly wants its own, plus any stock rule that one of its monitors counts."""
         made = {r["key"] for r in self.rows if r["status"] in ("converted", "monitor")}
-        if not own_only:
-            return made
-        own = {r["key"] for r in self.rows if r["own"]} & made
+        own = {r["key"] for r in self.rows if r["own"] or not own_only} & made
         return own | {i for r in self.rows if r["key"] in own for i in r.get("counts") or [] if i in self.docs}
 
     def to_load(self, own_only: bool = False) -> Dict[str, Any]:
@@ -204,9 +210,12 @@ class Migration:
         keys = self.keys_to_load(own_only)
         rows = [r for r in self.rows if r["key"] in keys]
         rules = [r for r in rows if r["status"] == "converted"]
-        routes = collections.Counter(r["integration"] for r in rules).most_common()
-        need = collections.Counter(r["integration"] for r in rules if r["enable"]).most_common()
-        return {"rules": len(rules), "monitors": len(rows) - len(rules),
+        # Rules with no row of their own: the single event an ElastAlert monitor counts.
+        single = [self.docs[k]["logsource"]["product"] for k in keys - {r["key"] for r in rows}]
+        routes = collections.Counter([r["integration"] for r in rules] + single).most_common()
+        need = collections.Counter([r["integration"] for r in rules if r["enable"]]
+                                   + [p for p in single if p in w5.DISABLED_BY_DEFAULT]).most_common()
+        return {"rules": len(rules) + len(single), "monitors": len(rows) - len(rules),
                 "confirm": sum(1 for r in rules if r["confirm"]),
                 "enable": [{"integration": k, "rules": n} for k, n in need],
                 "over_limit": [{"integration": k, "rules": n} for k, n in routes if n > DETECTOR_LIMIT]}
@@ -254,7 +263,7 @@ class Migration:
                f"Of the rules {TARGET_VERSION} is able to express, that is {s['share_expressible']}%.\n\n",
                "| | Rules |\n|---|---|\n",
                f"| Converted | {c['converted']} |\n| Becomes an alerting monitor | {c['monitor']} |\n| Not mapped yet | {c['todo']} |\n"
-               f"| Wazuh {TARGET_VERSION} cannot express it | {c['gap']} |\n| Broken in Wazuh 4 | {c['defect']} |\n"
+               f"| Wazuh {TARGET_VERSION} cannot express it | {c['gap']} |\n| Already broken | {c['defect']} |\n"
                f"| Never alerts in Wazuh 4 (not counted) | {s['silent']} |\n"]
         sides = [(name, s[key], sum(s[key].values())) for name, key in
                  (("Your own rules", "own"), ("Wazuh's stock rules", "stock")) if sum(s[key].values())]
@@ -404,7 +413,8 @@ def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[s
     items: List[Tuple[str, Any, str]] = [("wazuh-xml", r, str(r.id)) for r in folded]
     meta: List[Tuple[str, Optional[Rule], str, Any]] = [(str(r.id), r, r.source_name, r.level) for r in folded]
     for r in (r for r in rules if r.origin == "elastalert2"):
-        items.append(("elastalert2", r, r.title or r.source_name))
+        counts = monitors.counting(r) and not (r.raw or {}).get("_ea_error") and not r.correlation.if_matched_sid
+        items.append(("elastalert2", monitors.elastalert_base(r) if counts else r, r.title or r.source_name))
         meta.append((r.title or r.source_name, r, r.source_name, r.level))
     for name, doc in sigma:
         label = str(doc.get("title") or doc.get("id") or name)
@@ -418,6 +428,7 @@ def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[s
                     options={"case": case, "unbound_match": unbound_match, "child_alerts": child_alerts,
                              "sysmon_tags": sysmon_tags})
     rows: Dict[str, Dict[str, Any]] = {}
+    alerts: Dict[str, Rule] = {}
     for (label, rule, file, level), (fmt, payload, _), res in zip(meta, items, results):
         if only is not None and label not in only:
             continue
@@ -430,6 +441,14 @@ def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[s
             res.note("SYSMON-TAG", "attention", "this rule, or one it runs under, tests the technique in Sysmon's "
                                                 "RuleName. That matches only where your Sysmon configuration writes "
                                                 "technique_id=... there")
+        made = None
+        if fmt == "elastalert2" and payload is not rule and res.accepted:
+            try:
+                made = monitors.build_elastalert(rule, payload, target)
+            except monitors.NoMonitor as why:
+                res = w5.Compiled(res.label, fmt, problems=[f"CORRELATION: An alerting monitor could do the counting, but {why}"])
+        if fmt == "elastalert2" and rule.correlation and rule.correlation.if_matched_sid:
+            alerts[key] = rule
         status, reason, integration = classify(res, rule, file)
         detail = (res.problems[0].split(": ", 1)[-1] if res.problems else "") if status != "silent" else res.skipped
         notes = [n.to_dict() for n in res.notes]
@@ -445,9 +464,14 @@ def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[s
             "notes": notes, "problems": list(res.problems),
         }
         out.docs.pop(key, None)
-        if status == "converted":
+        if made:
+            single = f"{key} (single event)"
+            out.docs[single], out.monitors[key] = res.doc, made.body
+            rows[key].update(status="monitor", detail=made.summary, counts=[single], integration="", enable=False, confirm=False,
+                             notes=made.notes + [n for n in notes if n["code"] != "ROUTE-CONFIRM"])
+        elif status == "converted":
             out.docs[key] = res.doc
-    _add_monitors(out, rows, folded, converter, target, child_alerts)
+    _add_monitors(out, rows, folded, target, child_alerts, alerts)
     out.rows = list(rows.values())
     return out
 
@@ -460,8 +484,9 @@ def _groups(rules: Sequence[Rule]) -> Dict[str, List[str]]:
     return by_group
 
 
-def _add_monitors(out: Migration, rows: Dict[str, Dict[str, Any]], folded: Sequence[Rule], converter: Any,
-                  target: w5.W5Target, child_alerts: str) -> None:
+def _add_monitors(out: Migration, rows: Dict[str, Dict[str, Any]], folded: Sequence[Rule],
+                  target: w5.W5Target, child_alerts: str, alerts: Dict[str, Rule]) -> None:
+    """`alerts`: ElastAlert rules, by row key, that count the alerts of Wazuh 4 rules."""
     by_id = {str(r.id): r for r in folded}
     by_group = _groups(list(by_id.values()))
     kids: Dict[str, List[str]] = {}
@@ -478,8 +503,8 @@ def _add_monitors(out: Migration, rows: Dict[str, Dict[str, Any]], folded: Seque
         return rows[rule_id]["status"] if rule_id in rows else "missing"
 
     for key, row in rows.items():
-        rule = by_id.get(key)
-        if row["reason_key"] != "correlation" or row["format"] != "wazuh-xml" or not monitors.counting(rule):
+        rule = by_id.get(key) if row["format"] == "wazuh-xml" else alerts.get(key)
+        if row["reason_key"] != "correlation" or not monitors.counting(rule):
             continue
         try:
             made = monitors.build(rule, target, lambda g: by_group.get(g, []), status,

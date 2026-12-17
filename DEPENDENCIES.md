@@ -306,7 +306,9 @@ no_integration: []                       # sources nothing in Wazuh 5 evaluates
 | `CONDITION-SYNTAX` | The Sigma `condition` could not be parsed. The note quotes the place. |
 | `CORRELATION` | The rule counts events or follows a sequence (`frequency`, `if_matched_sid`). A Wazuh 5 rule sees one event at a time, and the note says why no alerting monitor could be written either. |
 | `DUP-FIELD` | Two OR-lists on one field inside a list selection. Write them as two selections. |
-| `EA-QUERY-UNSUPPORTED` | The ElastAlert query is more than a flat AND of simple terms. |
+| `EA-BROKEN` | The ElastAlert rule does not work as written: a bracket, quote or regex that does not close, a `/` that is not escaped, no filter. The note quotes the place. |
+| `EA-QUERY-UNSUPPORTED` | The ElastAlert filter uses something Wazuh 5 rules lack, such as a fuzzy search or a word without a field. The note names it. |
+| `EA-RULE-REFERENCE` | The ElastAlert rule looks for alerts by rule number or group. Convert the Wazuh 4 rule it names. One that only counts such alerts becomes a monitor. |
 | `EXCEPTION-UNFOLDED` | A child rule takes events away from this one in Wazuh 4 and cannot be written as a filter. Without it the rule would alert too often. |
 | `FIELD-BY-EVENT` | 5.0.0 writes the field to different places for different events, and the rule does not say which events it means. |
 | `FIELD-NOT-EMITTED` | The 5.0.0 decoders drop this value, for example the Windows provider name. |
@@ -324,6 +326,7 @@ no_integration: []                       # sources nothing in Wazuh 5 evaluates
 | `META-RULE-REFERENCE` | The rule tests another rule's details, such as `rule.mitre.id`. Wazuh never puts those in an event, so it does not fire in Wazuh 4 either. On Sysmon events the Migrate page or `--sysmon-tags` can repair it. |
 | `MODIFIER-UNSUPPORTED` | Wazuh 5 does not know this Sigma modifier. |
 | `NEGATED-RANGE` | A negated range of status codes. |
+| `NEVER-TRUE` | The rule excludes every event its source writes. |
 | `NO-CONDITIONS` | Nothing is left to match on. The rule would fire on every event. |
 | `OSMATCH-MIXED-ANCHORS` | Alternatives with and without `^` or `$` are mixed on a field that cannot express it. |
 | `INPUT-MALFORMED` | The rule holds a value of the wrong kind, such as a list where a text belongs. Only this rule is left out. |
@@ -458,11 +461,29 @@ Wazuh writes decoder output under a `data.` prefix in the alerts index
 **`EA-FREQ`** — correlation became an ElastAlert frequency rule. Set `realert`
 deliberately or a noisy rule pages on every window it matches.
 
-**`EA-OR-DROPPED`** — the Lucene query contains an OR and only the AND-ed terms
-were extracted. The converted rule currently detects *less* than the original.
+**`EA-SOURCE`** — the same, on a Wazuh 5 conversion: the rule now sees every
+event and can fire more often.
 
-**`EA-NO-TERMS`** — no `field:value` terms could be recognised, so the rule has
-no conditions. Probably ranges, wildcards on field names, or nested queries.
+**`EA-OR-SPLIT`** — the query has alternatives, and the target format only ANDs,
+so each alternative became a rule. A Wazuh 5 rule holds them all in one.
+
+**`EA-PRECEDENCE`** — AND and OR stand side by side without brackets. Lucene has
+no precedence: `a AND b OR c` requires a and b, and c changes nothing. The rule
+was converted the way ElastAlert runs it, which may not be what its author meant.
+
+**`EA-OR-NOT`** — `a OR NOT b` means a and not b to Lucene. Converted that way.
+
+**`EA-LOWERCASE`** — `and`, `or` and `not` in small letters are search words.
+
+**`EA-ANY-VALUE`** — one alternative is `field:*`, so the rule can alert on
+nearly everything. Usually a space in a value that was not escaped.
+
+**`EA-QUOTED-WILDCARD`**, **`EA-REGEX-MEANT`**, **`EA-INDENT`**, **`EA-NO-FILTER`** — the rule cannot have worked in ElastAlert, but what it was meant to do is plain:
+a `*` inside quotes, `^` or `$` in a Lucene regex, a missing indent, or the
+query outside `filter:`. It was converted as meant. Expect alerts you never had.
+
+**`EA-TEXT`** — `full_log` is indexed word by word, and the converted rule looks
+for the same text anywhere in the line.
 
 ## Lint codes worth knowing
 

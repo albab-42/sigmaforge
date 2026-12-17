@@ -244,7 +244,10 @@ def migration_rule(key: str, child_alerts: str = "both", sysmon_tags: bool = Fal
         source = rule.raw.get("xml", "") if rule else ""
         wrapper = "".join(f"{g}," for g in rule.raw.get("wrapper_groups") or []) if rule else ""
     why = REASONS.get(row["reason_key"])
-    return {**row, "yaml": done.rule_yaml(key), "monitor": done.monitor_json(key), "source": source, "wrapper": wrapper,
+    # An ElastAlert monitor comes with a rule for the single event it counts, which has no row of its own.
+    single = next((i for i in row.get("counts") or [] if row["format"] == "elastalert2"), "")
+    return {**row, "yaml": done.rule_yaml(key if key in done.docs else single), "monitor": done.monitor_json(key),
+            "source": source, "wrapper": wrapper,
             "what": why[2] if why else "", "todo": why[3] if why else ""}
 
 

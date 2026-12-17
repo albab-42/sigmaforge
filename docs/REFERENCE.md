@@ -212,6 +212,7 @@ sigmaforge/
   migrate.py       a whole ruleset: results, reasons, report
   wazuh5_yaml.py   the old 5.0.0-beta5 engine asset
   elastalert.py    ElastAlert2 rules
+  lucene.py        what an ElastAlert2 filter matches
   graph.py         dependency graph, domain classification, blast radius
   lint.py          the checks
   coverage.py, coverage_html.py  ATT&CK coverage and its page
@@ -266,7 +267,10 @@ Other tests keep the documents honest: every note code in the source must be exp
 - Conversion output is a **draft for review**, not something to load unread. The tool tells you where it had to make a judgement call; read those warnings.
 - Sigma aggregations beyond `count() by X > N` are reported, not converted. `| near` has no Wazuh equivalent.
 - Base64 and UTF-16 Sigma modifiers are not applied; values are emitted verbatim and flagged.
-- The ElastAlert2 reader handles AND-ed `field:value` terms. A query with `OR` is read partially and says so.
+- The ElastAlert2 reader covers Lucene `query_string` and the `bool`, `term`, `terms`, `match`, `match_phrase`, `wildcard`,
+  `prefix`, `regexp`, `range` and `exists` filters. Rule types: `any`, `frequency` (as a monitor), `blacklist` and `whitelist`.
+  It does not convert `cardinality`, `change`, `spike`, `new_term`, `flatline` and the metric types, fuzzy searches, or words
+  without a field.
 - The field map covers the common sources first. A field it does not know is reported, never guessed.
 - For Sigma and ElastAlert output, parent folding needs one clear parent. Several possible parents are reported, not guessed. The Wazuh 5 target joins them with OR.
 - The loaded ruleset is kept in memory. Restarting clears it, and everyone using one server shares it.

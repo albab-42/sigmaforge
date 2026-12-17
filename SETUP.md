@@ -444,7 +444,7 @@ pip install --no-index --find-links ../wheels -r requirements.txt
 pip install --no-index --find-links ../wheels -e .
 ```
 
-For Docker, `docker save sigmaforge:4.0.0rc8 | gzip > sigmaforge-image.tar.gz`
+For Docker, `docker save sigmaforge:4.0.0rc9 | gzip > sigmaforge-image.tar.gz`
 on the connected machine and `docker load < sigmaforge-image.tar.gz` on the
 isolated one.
 

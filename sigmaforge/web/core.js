@@ -106,7 +106,7 @@ export const STATUS = {
   monitor: { word: "Becomes a monitor", long: "become a monitor" },
   todo: { word: "Not mapped yet", long: "not mapped yet" },
   gap: { word: "Not possible", long: "not possible in Wazuh 5.0.0" },
-  defect: { word: "Broken in Wazuh 4", long: "broken in Wazuh 4" },
+  defect: { word: "Already broken", long: "already broken" },
   silent: { word: "Never alerts", long: "never alert" },
 };
 export const statusTag = (status) =>

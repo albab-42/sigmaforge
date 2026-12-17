@@ -1,6 +1,6 @@
 [project]
 name = "sigmaforge"
-version = "4.0.0rc8"
+version = "4.0.0rc9"
 description = "Moves Wazuh 4 rules to Wazuh 5, and converts between Wazuh, Sigma and ElastAlert2"
 license = "GPL-2.0-only"
 license-files = ["LICENSE"]

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.0rc8-00796d?style=flat-square" alt="version: 4.0.0rc8">
+  <img src="https://img.shields.io/badge/version-4.0.0rc9-00796d?style=flat-square" alt="version: 4.0.0rc9">
   <img src="https://img.shields.io/badge/tested%20on-Wazuh%205.0.0-00796d?style=flat-square" alt="tested on: Wazuh 5.0.0">
   <img src="https://img.shields.io/badge/python-3.10%2B-51605e?style=flat-square" alt="python: 3.10+">
   <img src="https://img.shields.io/badge/licence-GPL%20v2-51605e?style=flat-square" alt="licence: GPL v2">
@@ -51,7 +51,7 @@ Choose a folder, and every rule in it and its subfolders gets one result:
 | **Becomes a monitor** | It counts events, which a Wazuh 5 rule cannot do. Written for the alerting plugin. |
 | **Not mapped yet** | Wazuh 5 could express it, SigmaForge does not know how yet. Usually a field name you can add. |
 | **Not possible** | Wazuh 5.0.0 has nothing for it, such as CDB lists or a source without a decoder. |
-| **Broken in Wazuh 4** | The rule cannot fire today either. |
+| **Already broken** | The rule cannot fire today either. |
 | **Never alerts** | Level 0 or `noalert`. Carried into the rules under it, not counted. |
 
 Of the 3,808 stock Wazuh 4 rules that can alert, 1,294 convert (34.0%). Leaving out what Wazuh 5.0.0 cannot express, that

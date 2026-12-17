@@ -573,7 +573,7 @@ def cmd_migrate(args, converter: Converter) -> int:
         c = s["counts"]
         print(f"{c['converted']} of {s['can_alert']} rules that can alert convert ({s['share']}%)")
         print(f"  {c['monitor']:>6}  counting rules, written as alerting monitors\n  {c['todo']:>6}  not mapped yet\n  {c['gap']:>6}  Wazuh {s['target']} cannot express\n"
-              f"  {c['defect']:>6}  broken in Wazuh 4\n  {s['silent']:>6}  never alert in Wazuh 4 (not counted)")
+              f"  {c['defect']:>6}  already broken\n  {s['silent']:>6}  never alert in Wazuh 4 (not counted)")
         for name, k in (("your own rules", s["own"]), ("Wazuh's stock rules", s["stock"])):
             if sum(s["own"].values()) and sum(s["stock"].values()):
                 print(f"  {k['converted'] + k['monitor']} of {sum(k.values())} of {name} carry over, monitors included")

@@ -555,19 +555,13 @@ def _from_wazuh5(c: _Collector, rules) -> None:
 
 
 def _from_elastalert(c: _Collector, rules, warnings) -> None:
-    if any("contains OR" in w for w in warnings):
+    split = sorted({r.variant_of for r in rules if r.variant_of})
+    if split:
         c.add(
-            "EA-OR-DROPPED", "manual", "blocker",
-            "the Lucene query contains an OR and only the AND-ed terms were extracted",
-            "split the query into one rule per OR branch and convert each, or write the missing "
-            "branches by hand; the converted rule currently detects less than the original",
-        )
-    if any("no field:value terms" in w for w in warnings):
-        c.add(
-            "EA-NO-TERMS", "manual", "blocker",
-            "no field:value terms could be recognised in the query, so the rule has no conditions",
-            "the query is probably using a syntax the parser does not cover (ranges, wildcards on "
-            "field names, nested queries); write the conditions by hand",
+            "EA-OR-SPLIT", "applied", "info",
+            "the query has alternatives (OR), and this format only ANDs, so each alternative is a rule of its own",
+            "keep the rules of one set together: each alone detects less than the original",
+            split[:20],
         )
     c.add(
         "EA-SECOND-ORDER", "confirm", "attention",
