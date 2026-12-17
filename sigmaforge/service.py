@@ -212,6 +212,10 @@ class Converter:
 
         rules, warnings, errors = self.read(text, source_format, source_name)
         result = ConversionResult(rules=rules, warnings=list(warnings), errors=list(errors))
+        if source_format == "elastalert2":
+            rules, refused = elastalert.flat_rules(rules, for_wazuh4=target_format == "wazuh-xml")
+            result.rules = rules
+            result.errors += refused
         if not rules:
             result.errors = result.errors or ["no rules found in the input"]
             return result
@@ -303,15 +307,16 @@ class Converter:
             return ConversionResult(warnings=warnings, errors=errors or ["no rules found in the input"])
         sigma = ([(source_name or "input", d) for d in migrate.sigma_documents(text)]
                  if source_format == "sigma" else [])
-        own = {str(r.id) for r in rules}
+        own = {str(r.id) if source_format == "wazuh-xml" else r.title for r in rules}
         counted: List[Rule] = []
         context: List[Rule] = []
-        if source_format == "wazuh-xml":
+        if source_format != "sigma":
             # A rule that counts others is worth nothing without them, so they are converted along.
             counted = migrate.counted_rules(rules, scope or [], self.stock)
+        if source_format == "wazuh-xml" or counted:
             context = migrate.context_for(counted + rules, scope or [])
         done = migrate.run(self, context + counted + rules, sigma, target=self.w5_target,
-                           only=own | {str(r.id) for r in counted} if source_format == "wazuh-xml" else None)
+                           only=own | {str(r.id) for r in counted} if source_format == "wazuh-xml" or counted else None)
         extra: Dict[str, List[str]] = {}            # converted counted rule -> the input rules that count it
         if counted:
             for row in done.rows:
@@ -321,9 +326,14 @@ class Converter:
             done.rows = [row for row in done.rows if row["id"] in own or row["id"] in extra]
             done.docs = {k: d for k, d in done.docs.items() if k in own or k in extra}
             done.monitors = {k: m for k, m in done.monitors.items() if k in own}
+        named = {row["key"] for row in done.rows}
+        for row in done.rows:                       # ElastAlert: the rule for the single event a monitor counts
+            for i in row.get("counts") or []:
+                if i not in named and i in done.docs:
+                    extra[i] = [row["id"]]
         result = ConversionResult(rules=rules, warnings=list(warnings), errors=list(errors))
         result.output = "---\n".join(
-            (f"# Not in your input: rule {k} is counted by {', '.join(extra[k])}. Load it too.\n" if k in extra else "")
+            (f"# Not in your input: rule {_line(k)} is counted by {_line(', '.join(extra[k]))}. Load it too.\n" if k in extra else "")
             + done.rule_yaml(k) for k in sorted(done.docs, key=lambda k: k in extra))
         result.monitors = [{"id": k, "text": done.monitor_json(k)} for k in done.monitors]
         result.dependencies = deps_mod.from_migration(done, source_format)
@@ -342,6 +352,11 @@ class Converter:
 
 MAX_ARCHIVE_BYTES = 200 * 1024 * 1024     # unpacked
 MAX_ARCHIVE_FILES = 20000
+
+
+def _line(text: str) -> str:
+    """Text from a rule, safe inside a one-line YAML comment."""
+    return " ".join(text.split())
 
 
 def archive_members(data: bytes) -> List[Tuple[str, str]]:

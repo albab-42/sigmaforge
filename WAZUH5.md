@@ -119,6 +119,14 @@ cause. The SigmaHQ and ElastAlert figures of earlier
 versions predate the current compiler and were removed; tools/w5baseline.py
 measures them again.
 
+## ElastAlert2 filters
+
+The reader was compared with the OpenSearch server inside Wazuh 5.0.0: 587 filters from rules in use, each run against
+3,857 documents made to match it or narrowly miss it. 584 returned exactly the same documents. The other three
+test a `.keyword` or boolean field that the test index did not have. Filters on analysed text, on ranges, and filters read as
+meant rather than as written are not part of that comparison. Of 123 filters called broken, the server refuses 93; it accepts
+the other 30 but reads them as something else, for example a regex that starts at one unescaped `/` and ends at the next.
+
 ## Counting rules as alerting monitors
 
 Tested on a 5.0.0 lab server with the alerting plugin it ships (`wazuh-indexer-alerting`):
@@ -130,7 +138,8 @@ Tested on a 5.0.0 lab server with the alerting plugin it ships (`wazuh-indexer-a
 - One event that matches two counted rules has two findings with one `event.doc_id`. Monitors that count several rules
   count distinct events, and 12 findings of 6 events stayed below a threshold of 12.
 
-Not shown: a monitor fed by live findings of converted rules.
+- An ElastAlert2 `frequency` rule without `query_key` becomes a query-level monitor. On 12 live findings it fired with a
+  threshold of 12 and not with 13.
 
 ## What still needs a Wazuh 5 manager
 

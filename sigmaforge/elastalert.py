@@ -7,13 +7,15 @@ ElastAlert2 queries the indexer with Lucene, so field conditions become a
 
 from __future__ import annotations
 
+import copy
 import re
+from dataclasses import replace
 from typing import Any, Dict, List, Tuple
 
 import yaml
 
-from . import yamlio
-from .models import Correlation, FieldMatch, Rule
+from . import lucene, yamlio
+from .models import Correlation, FieldMatch, Rule, level_to_severity
 
 
 class _NoAliasDumper(yaml.SafeDumper):
@@ -144,21 +146,46 @@ def _priority(level: int) -> int:
     return 5
 
 
-def _extract_query(filters) -> str:
-    """Pull the Lucene string out of an ElastAlert filter list."""
-    for entry in filters or []:
-        if not isinstance(entry, dict):
-            continue
-        query = entry.get("query") or entry
-        if isinstance(query, dict):
-            qs = query.get("query_string")
-            if isinstance(qs, dict) and qs.get("query"):
-                return str(qs["query"])
-            if query.get("query") and isinstance(query["query"], str):
-                return query["query"]
-        if isinstance(entry.get("query_string"), dict):
-            return str(entry["query_string"].get("query", ""))
-    return ""
+def _as_list(value: Any) -> List[Any]:
+    return value if isinstance(value, list) else [value] if value else []
+
+
+def _timeframe(value: Any) -> int:
+    units = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400, "weeks": 604800}
+    if not isinstance(value, dict):
+        return 0
+    return int(sum(float(n) * units[u] for u, n in value.items()
+                   if u in units and re.fullmatch(r"\d{1,6}(\.\d{1,6})?", str(n))))
+
+
+def _listed(doc: Dict[str, Any], notes: List[lucene.Note]):
+    """The extra condition of a `blacklist` or `whitelist` rule."""
+    kind = doc["type"]
+    key, values = doc.get("compare_key"), doc.get(kind)
+    if not isinstance(key, str) or not isinstance(values, list) or not values:
+        raise lucene.QueryError(f"a {kind} rule needs compare_key and a list named {kind}", broken=True)
+    if any(str(v).startswith("!file") for v in values):
+        raise lucene.QueryError(f"its {kind} is in a separate file; write the values into the rule")
+    found = lucene.join(lucene.Or, [lucene.wildcard(notes, key, [(c, False) for c in str(v)]) for v in values])
+    if kind == "blacklist":
+        return found
+    if not doc.get("ignore_null"):
+        return lucene.Not(found)
+    return lucene.join(lucene.And, [lucene.Not(found), FieldMatch(key, "exists", ["true"])])
+
+
+def _source(flat: List[FieldMatch], rest: List[Any]) -> Dict[str, str]:
+    """ElastAlert names no log source, but the fields of a Wazuh alert do."""
+    out: Dict[str, str] = {}
+    decoder = [m for m in flat if m.field == "decoder.name" and m.operator == "equals" and not m.negate]
+    if len(decoder) == 1 and len(decoder[0].values) == 1:
+        out["decoder"] = decoder[0].values[0]
+        flat.remove(decoder[0])
+    every = flat + [m for node in rest for m in lucene.leaves(node)]
+    windows = [m.field.startswith("data.win.") for m in every if m.field not in lucene.TEXT_FIELDS]
+    if any(m.field.startswith("data.win.") and not m.negate for m in flat) or (windows and all(windows)):
+        out["product"] = "windows"
+    return out
 
 
 def load_elastalert(text: str) -> Tuple[List[Rule], List[str], List[str]]:
@@ -172,102 +199,110 @@ def load_elastalert(text: str) -> Tuple[List[Rule], List[str], List[str]]:
 
     for doc in documents:
         rule = Rule(
-            title=doc.get("name") or "",
-            description=doc.get("alert_text") or doc.get("name") or "",
+            title=str(doc.get("name") or ""),
+            description=str(doc.get("alert_text") or doc.get("name") or ""),
             origin="elastalert2",
-            source_name=doc.get("name") or "",
-            mitre=list(doc.get("mitre_technique_ids") or []),
+            source_name=str(doc.get("name") or ""),
+            mitre=[str(t) for t in _as_list(doc.get("mitre_technique_ids"))],
         )
-        query = _extract_query(doc.get("filter") or [])
-        unsupported = None
-        if query:
-            matches, query_warnings = parse_lucene(query)
-            rule.conditions = matches
-            warnings.extend(f"'{rule.title}': {w}" for w in query_warnings)
-            unsupported = lucene_unsupported(query)
-        else:
-            warnings.append(f"'{rule.title}': no query_string filter found; conditions left empty")
-        if doc.get("type") == "frequency":
-            timeframe = doc.get("timeframe") or {}
-            seconds = (
-                timeframe.get("seconds", 0)
-                + timeframe.get("minutes", 0) * 60
-                + timeframe.get("hours", 0) * 3600
-                + timeframe.get("days", 0) * 86400
-            )
-            query_key = doc.get("query_key") or []
+        rule.raw = dict(doc)
+        rtype = str(doc.get("type") or "any")
+        notes: List[lucene.Note] = []
+        counted = None
+        try:
+            filters = doc.get("filter")
+            if filters is None:
+                # `-query:` without the space, or `query:` beside `filter:`, is a setting ElastAlert ignores.
+                key = next((k for k in ("-query", "query", "- query") if isinstance(doc.get(k), dict)), None)
+                if key is None:
+                    raise lucene.QueryError("it has no filter, so it would match every event", broken=True)
+                notes.append(("EA-NO-FILTER", "attention", f"the query is under `{key}:` instead of `filter:`, so ElastAlert "
+                              "ignores it and matches every event. Read as the filter it was meant to be"))
+                filters = [{"query": doc[key]}]
+            tree = lucene.read_filters(filters, notes)
+            if rtype in ("blacklist", "whitelist"):
+                tree = lucene.simplify(lucene.join(lucene.And, [tree, _listed(doc, notes)]))
+            rule.conditions, rest = lucene.split(tree)
+            rule.logsource = _source(rule.conditions, rest)
+            if rest:
+                rule.raw["_ea_groups"] = rest
+            if rtype == "frequency" and not rest and not rule.logsource and [m.field for m in rule.conditions] == ["rule.id"] \
+                    and rule.conditions[0].operator == "equals" and not rule.conditions[0].negate:
+                counted = " ".join(rule.conditions.pop().values)        # it counts the alerts of Wazuh 4 rules
+        except (lucene.QueryError, RecursionError) as exc:
+            rule.raw["_ea_error"] = (str(exc), getattr(exc, "broken", False))
+            warnings.append(f"'{rule.title}': its filter cannot be converted: {exc}")
+        warnings.extend(f"'{rule.title}': {message}" for _code, severity, message in notes if severity == "attention")
+        rule.raw["_ea_notes"] = notes
+        if rtype == "frequency":
             rule.correlation = Correlation(
                 frequency=doc.get("num_events"),
-                timeframe=seconds or None,
-                same_fields=[query_key] if isinstance(query_key, str) else list(query_key),
+                timeframe=_timeframe(doc.get("timeframe")) or None,
+                same_fields=[str(k) for k in _as_list(doc.get("query_key"))],
+                if_matched_sid=counted,
             )
         priority = doc.get("priority")
         if isinstance(priority, int):
             rule.level = {1: 14, 2: 12, 3: 8, 4: 5, 5: 3}.get(priority, 5)
-        rule.raw = dict(doc)
-        if unsupported:
-            rule.raw["_ea_query_unsupported"] = unsupported
-        rtype = str(doc.get("type") or "any")
-        if rtype not in ("any", "frequency"):
+            rule.severity = level_to_severity(rule.level)
+        if rtype not in ("any", "frequency", "blacklist", "whitelist"):
             # cardinality, change, spike, flatline, new_term, metric_aggregation, ...:
             # an aggregation, never a plain match (D-rules-04).
-            rule.raw["_ea_aggregation"] = rtype
+            rule.raw["_ea_aggregation"] = rtype[:40]
         rules.append(rule)
     return rules, warnings, errors
 
 
-_LUCENE_TERM = re.compile(r'(NOT\s+)?([\w.@\-]+)\s*:\s*("(?:[^"\\]|\\.)*"|/(?:[^/\\]|\\.)*/|(?:[^\s\\()]|\\.)+)', re.I)
+def flat_rules(rules: List[Rule], for_wazuh4: bool = False) -> Tuple[List[Rule], List[str]]:
+    """For formats whose rules only AND: one rule per alternative. Returns (rules, errors).
 
-
-def lucene_unsupported(query: str):
-    """Why this query is more than a flat AND of simple `field:value` terms, or None.
-
-    The reader below only understands that shape. Anything else (OR, grouping,
-    negated groups, field-scoped groups, ranges, boosts, fuzzy terms) would be
-    flattened into a different rule, so the compiler refuses it (D-rules-01).
+    A rule whose filter was not understood is left out: without its conditions it would match everything.
     """
-    if re.search(r"\bOR\b|\|\|", query):
-        return "OR"
-    rest = _LUCENE_TERM.sub(" ", query)
-    rest = re.sub(r"\b(AND|NOT)\b|&&", " ", rest).strip()
-    if rest:
-        return f"unparsed syntax: {rest[:60]!r}"
-    for _neg, _field, raw in _LUCENE_TERM.findall(query):
-        if raw.startswith(("[", "{")) or re.search(r"(?<!\\)[~^]", raw.strip('"')):
-            return f"range/fuzzy/boost in {raw[:40]!r}"
-    return None
-
-
-def _lucene_unescape(value: str) -> str:
-    """Lucene query_string escaping: a backslash makes the next character literal."""
-    return re.sub(r"\\(.)", r"\1", value)
+    out: List[Rule] = []
+    errors: List[str] = []
+    for rule in rules:
+        raw = rule.raw or {}
+        if raw.get("_ea_error") or raw.get("_ea_aggregation"):
+            why = raw["_ea_error"][0] if raw.get("_ea_error") else \
+                f"type '{raw['_ea_aggregation']}' compares events with each other, which one rule cannot do"
+            errors.append(f"'{rule.title}' was not converted: {why}")
+            continue
+        if not raw.get("_ea_groups"):
+            out.append(rule)
+            continue
+        if rule.correlation:
+            errors.append(f"'{rule.title}' was not converted: it counts events that match one of several alternatives, and "
+                          "this format would count each alternative on its own")
+            continue
+        terms: List[List[Any]] = [[]]
+        for node in raw["_ea_groups"]:
+            choices = lucene.alternatives(node)
+            terms = [t + c for t in terms for c in choices]
+            if len(terms) > lucene.MAX_CHOICES:
+                break
+        if len(terms) > lucene.MAX_CHOICES:
+            errors.append(f"'{rule.title}' was not converted: it has more than {lucene.MAX_CHOICES} alternatives, and this "
+                          "format needs one rule for each")
+            continue
+        for n, term in enumerate(terms):
+            one = copy.deepcopy(rule)
+            one.conditions += lucene.split(lucene.And(tuple(term)))[0]
+            one.raw.pop("_ea_groups")
+            one.variant_of, one.variant_index = rule.title, n
+            out.append(one)
+    if for_wazuh4:          # an alert stores `win.system.eventID` under `data.`, a rule reads it without
+        for rule in out:
+            rule.conditions = [replace(m, field=m.field.removeprefix("data.")) for m in rule.conditions]
+            if rule.correlation:
+                rule.correlation.same_fields = [f.removeprefix("data.") for f in rule.correlation.same_fields]
+    return out, errors
 
 
 def parse_lucene(query: str) -> Tuple[List[FieldMatch], List[str]]:
-    """A deliberately small Lucene reader: AND-ed `field:value` terms only."""
-    warnings: List[str] = []
-    if re.search(r"\bOR\b", query):
-        warnings.append("query contains OR; only the AND-ed terms are extracted, review the result")
-    matches: List[FieldMatch] = []
-    for negate, field_name, raw in _LUCENE_TERM.findall(query):
-        if raw.startswith("/") and raw.endswith("/") and len(raw) > 1:
-            matches.append(FieldMatch(field=field_name, operator="re", values=[raw[1:-1]],
-                                      negate=bool(negate)))
-            continue
-        value = raw[1:-1] if raw.startswith('"') and raw.endswith('"') and len(raw) > 1 else raw
-        operator = "equals"
-        if value.startswith("*") and value.endswith("*") and len(value) > 2:
-            operator, value = "contains", value.strip("*")
-        elif value.endswith("*"):
-            operator, value = "startswith", value.rstrip("*")
-        elif value.startswith("*"):
-            operator, value = "endswith", value.lstrip("*")
-        if re.search(r"(?<!\\)[*?]", value):
-            # an inner Lucene wildcard: keep it as a Sigma wildcard (same meaning)
-            operator = {"equals": "equals"}.get(operator, operator)
-        matches.append(
-            FieldMatch(field=field_name, operator=operator, values=[_lucene_unescape(value)], negate=bool(negate))
-        )
-    if not matches:
-        warnings.append("no field:value terms recognised in the query")
-    return matches, warnings
+    """(the tests every match must pass, warnings)."""
+    notes: List[lucene.Note] = []
+    try:
+        flat, rest = lucene.split(lucene.parse(query, notes))
+    except lucene.QueryError as exc:
+        return [], [str(exc)]
+    return flat, [m for _c, _s, m in notes] + (["the query also has alternatives (OR)"] if rest else [])

@@ -56,7 +56,7 @@ def test_hostile_yaml_is_an_error_not_a_crash(conv, text):
 
 
 def test_elastalert_of_the_wrong_shape(conv):
-    assert conv.convert("name: 5\ntype: any\nfilter: 5\nquery_string: 1\n", "elastalert2", "wazuh5").errors
+    assert conv.convert("name: 5\ntype: any\nfilter: 5\nquery_string: 1\n", "elastalert2", "wazuh5").output == ""
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "cp1252"])

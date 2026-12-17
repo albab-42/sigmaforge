@@ -267,6 +267,7 @@ wazuh4:
   win.eventdata.originalFileName: process.pe.original_file_name
   win.eventdata.description: process.pe.description
   win.eventdata.company: process.pe.company
+  win.eventdata.initiated: network.direction      # value rewritten, see value_maps
   win.eventdata.product: process.pe.product
   win.eventdata.user: user.name
   win.eventdata.processId: process.pid
