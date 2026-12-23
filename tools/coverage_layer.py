@@ -3,7 +3,8 @@
 
     python tools/coverage_layer.py coverage/coverage.json -o coverage/
 
-Two layers, never merged: layer-logic.json scores what rule logic observes, layer-claimed.json what the tags say.
+Three layers, never merged: layer-logic.json scores ATT&CK's analytics met by rule logic, layer-detected.json the
+techniques rule logic detects on any events, layer-claimed.json what the tags say.
 """
 import argparse, json, os
 
@@ -65,9 +66,31 @@ def claimed_layer(cov):
                   [{"label": "Claimed by one rule or more", "color": "#6a51a3"}])
 
 
+def detected_layer(cov):
+    rows = []
+    for t in cov["techniques"]:
+        found = t.get("detected_by") or []
+        if not (found and t["in_scope"]):
+            continue
+        elsewhere = [d["id"] for d in found if d["basis"] == "claim"]
+        rows.append({"techniqueID": t["id"], "enabled": True, "score": len(found), "showSubtechniques": False,
+                     "color": "#2171b5" if t["satisfied"] else "#9ecae1",
+                     "comment": ("Meets an ATT&CK analytic. " if t["satisfied"] else "Only through events ATT&CK's analytics do not name. ")
+                     + "Rules: " + ", ".join(d["id"] for d in found[:12]),
+                     "metadata": [{"name": "Rules detecting it", "value": str(len(found))},
+                                  {"name": "Through other events", "value": str(len(elsewhere))}]})
+    n = cov["totals"]
+    return _layer("SigmaForge: what rule logic detects, on any events",
+                  f"{n['techniques_detected']} of {n['techniques_in_scope']} techniques in scope: a rule claims the technique and "
+                  "tests a word ATT&CK uses for it, whatever events it reads. Looser than the logic layer: about 9 in 10 are "
+                  "right when checked by hand. Telemetry is not applied.", cov, rows, {"colors": ["#9ecae1", "#2171b5"], "minValue": 0, "maxValue": 1},
+                  [{"label": "Meets an ATT&CK analytic too", "color": "#2171b5"}, {"label": "Only through other events", "color": "#9ecae1"}])
+
+
 def write(cov, out):
     paths = []
-    for name, layer in (("layer-logic.json", logic_layer(cov)), ("layer-claimed.json", claimed_layer(cov))):
+    for name, layer in (("layer-logic.json", logic_layer(cov)), ("layer-detected.json", detected_layer(cov)),
+                        ("layer-claimed.json", claimed_layer(cov))):
         paths.append(os.path.join(out, name))
         with open(paths[-1], "w", encoding="utf-8", newline="\n") as handle:
             json.dump(layer, handle, ensure_ascii=False, indent=1)

@@ -2,6 +2,24 @@
 
 Each version below has a Git tag. Version 2 was never archived, so it has no tag.
 
+## 4.0.0rc11 (2026-12-23)
+
+The ATT&CK coverage gains a second measure of what rule logic catches, **Detected by rule logic, any events**, beside the
+strict one, which is unchanged.
+
+- The strict measure credits a rule only on the events ATT&CK's analytic names. Good rules often catch a technique through
+  other events: process injection in a PowerShell script block, while the analytic asks for Sysmon. The new measure
+  counts a technique when a rule claims it (or one of its sub-techniques) and tests a word ATT&CK uses for it, on any events.
+  Every rule the strict measure credits counts here too. Its unit is the technique, and telemetry is not applied.
+- It is looser, and says so: checked by hand, 28 of the 31 techniques only it credits on three rule sets were right, and on
+  60 random pairs from Wazuh 5.0.0's own rules it credited 18 of 31 real detections and none of 13 wrong tags.
+- On Wazuh 5.0.0's ruleset: 114 of 509 techniques detected, 23 of them only through other events; 91 meet an analytic.
+- The page shows it as panel 2, marks such techniques with a dashed border in the matrix and lists their rules in the
+  technique's details. tools/coverage.py prints it, adds a column to techniques.csv and writes a third Navigator layer,
+  layer-detected.json.
+- Tried and left out: technique patterns learned from SigmaHQ's tagged rules. Measured on held-out rules and the hand
+  sample, they added no correct credit.
+
 ## 4.0.0rc10 (2026-12-23)
 
 Wazuh 5 rules can be loaded as they are, such as the ruleset Wazuh 5.0.0 ships, to see their ATT&CK coverage.

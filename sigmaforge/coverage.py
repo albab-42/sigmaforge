@@ -1,7 +1,9 @@
 """Which ATT&CK use cases converted Wazuh 5 rules can observe. Pure and offline: no network, no clock, no VM.
 
-Three answers, kept apart on purpose:
+Four answers, kept apart on purpose:
   claimed     the technique ids a rule carries. Anyone can write one.
+  detected    a rule claims the technique and tests a word ATT&CK uses for it, whatever events it reads. Looser: about
+              9 in 10 right when checked by hand. A technique, not an analytic, is the unit.
   analytic    what the rule's logic reads, compared with MITRE's published analytics.
   telemetry   whether the events that analytic needs were seen in a telemetry sample.
 
@@ -455,9 +457,11 @@ def compute(rules, attack, lsmap, scope, telemetry=None, evidence=None, origins=
     for t in attack["techniques"]:
         children[t["parent"]].add(t["id"])
     cache, unmapped = {}, collections.Counter()
-    by_product = collections.defaultdict(list)
+    by_product, by_claim = collections.defaultdict(list), collections.defaultdict(list)
     for v in views:
         by_product[v.product].append(v)
+        for c in v.claims:
+            by_claim[c].append(v)
 
     def readers(entry, codes):
         """Every rule that gets anywhere with these events. Many analytics ask for the same ones."""
@@ -526,10 +530,12 @@ def compute(rules, attack, lsmap, scope, telemetry=None, evidence=None, origins=
             claimed = [v.id for v in views if v.claims & family]
             rows.append(_analytic(a, in_scope, best, states, srcs, claimed, telemetry, evidence))
         scoped = [r for r in rows if r["in_scope"]]
+        detected = _detected(t, scoped, by_claim, family | children[t["id"]], terms | strong)
         users = [g for g in t["groups"] if not sectors or sectors & set(attack["groups"][g]["sectors"])]
         weight = max([float(weights.get(x, 1.0)) for x in t["tactics"]] or [1.0])
         out.append({"id": t["id"], "name": t["name"], "tactics": t["tactics"], "parent": t["parent"],
                     "in_scope": bool(scoped), "claimed_by": [v.id for v in views if v.claims & family],
+                    "detected_by": detected,
                     **_count(scoped), "groups": len(users), "groups_all": len(t["groups"]), "tactic_weight": weight,
                     "priority": round((1 + len(users)) * weight, 1), "analytics": rows})
 
@@ -549,6 +555,11 @@ def compute(rules, attack, lsmap, scope, telemetry=None, evidence=None, origins=
               "event_not_in_sample": sum(a["telemetry"] == "unseen" for a in scoped),
               "techniques_satisfied": sum(t["satisfied"] > 0 for t in out),
               "techniques_claimed": sum(bool(t["claimed_by"]) and t["in_scope"] for t in out),
+              "techniques_detected": sum(bool(t["detected_by"]) and t["in_scope"] for t in out),
+              "techniques_detected_analytic": sum(t["in_scope"] and any(d["basis"] == "analytic" for d in t["detected_by"])
+                                                  for t in out),
+              "techniques_detected_elsewhere": sum(t["in_scope"] and bool(t["detected_by"])
+                                                   and all(d["basis"] == "claim" for d in t["detected_by"]) for t in out),
               "rules": len(views), "rules_claiming": sum(bool(v.claims) for v in views), "rules_used": len(used),
               "rules_mistagged": len(mistagged)}
     return {"scope": {"platforms": platforms, "attack_version": attack["attack_version"],
@@ -559,6 +570,23 @@ def compute(rules, attack, lsmap, scope, telemetry=None, evidence=None, origins=
                              "claims": sorted(v.claims), "fired": evidence.get(v.id, 0)} for v in views},
             "mistagged": mistagged,
             "unmapped_sources": [{"name": n, "references": c} for n, c in unmapped.most_common()]}
+
+
+def _detected(t, scoped, by_claim, own, words):
+    """Rules that detect the technique on whatever events they read: every rule an analytic credits, and every rule
+    that claims it (or one of its sub-techniques) and tests a word of its ATT&CK description. Not tied to the events
+    ATT&CK's analytic names, so a PowerShell script block rule can count for keylogging. Telemetry is not applied."""
+    out = {}
+    for a in scoped:
+        for r in a["rules"]:
+            if r["tier"] >= 3 and r["id"] not in out:
+                out[r["id"]] = {"id": r["id"], "basis": "analytic", "terms": r["terms"]}
+    for c in own:
+        for v in by_claim.get(c, ()):
+            found = v.id not in out and sorted(v.words & words)
+            if found:
+                out[v.id] = {"id": v.id, "basis": "claim", "terms": found[:5]}
+    return sorted(out.values(), key=lambda d: (d["basis"] != "analytic", d["id"]))
 
 
 def _mistag(view, sources, attack):

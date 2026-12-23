@@ -155,6 +155,25 @@ def test_an_unclaimed_strong_term_must_be_what_the_rule_is_built_on():
     assert one([claimed], tech("T1", src(SYS, "1"), terms=["mshta"]))[0]["tier"] == 3
 
 
+def test_detected_on_any_events_needs_the_claim_and_a_word():
+    t = tech("T1", src(SYS, "10"), terms=["keystrokes"])           # the analytic asks for Sysmon 10
+    script = {"event.dataset": "powershell-operational", "event.code": "4104", "message|contains": "keystrokes logged"}
+    claimed = c.compute([rule("r", script, claims=["T1"])], attack(t), LSMAP, SCOPE, ALL)
+    assert claimed["techniques"][0]["satisfied"] == 0
+    assert [d["basis"] for d in claimed["techniques"][0]["detected_by"]] == ["claim"]
+    assert claimed["totals"]["techniques_detected"] == 1 and claimed["totals"]["techniques_detected_elsewhere"] == 1
+    assert claimed["totals"]["techniques_detected_analytic"] == 0
+    for r in (rule("r", script), rule("r", {**script, "message|contains": "other"}, claims=["T1"])):   # no claim, no word
+        assert c.compute([r], attack(t), LSMAP, SCOPE, ALL)["techniques"][0]["detected_by"] == []
+
+
+def test_a_sub_technique_claim_detects_its_parent_and_an_analytic_credit_counts():
+    sub = rule("s", {"event.dataset": "sysmon", "event.code": "1", "message|contains": "keystrokes"}, claims=["T1.001"])
+    res = c.compute([sub], attack(tech("T1", src(SYS, "10"), terms=["keystrokes"]),
+                                  tech("T1.001", src(SYS, "1"), parent="T1", terms=["keystrokes"])), LSMAP, SCOPE, ALL)
+    assert [[d["basis"] for d in t["detected_by"]] for t in res["techniques"]] == [["claim"], ["analytic"]]
+
+
 def test_auditd_record_type_is_the_event_code():
     t = tech("T1", src("auditd:SYSCALL"), platform="Linux", strong=["useradd"])
     assert one([rule("r", {"event.code|re": "[aA][nN][oO][mM]_", "process.name": "useradd"}, product="auditd")], t)[0]["tier"] == 1
@@ -272,7 +291,7 @@ def test_cli_writes_everything(tmp_path, capsys):
     (tmp_path / "t.jsonl").write_text(json.dumps(line), encoding="utf-8")
     assert cli.main([str(tmp_path / "in"), "--telemetry", str(tmp_path / "t.jsonl"), "-o", str(tmp_path / "out"), "--layer"]) == 0
     assert {p.name for p in (tmp_path / "out").iterdir()} == {"coverage.json", "telemetry.json", "gaps.csv", "techniques.csv",
-                                                             "layer-logic.json", "layer-claimed.json"}
+                                                             "layer-logic.json", "layer-claimed.json", "layer-detected.json"}
     out = capsys.readouterr().out
     assert "platforms: Windows" in out and "minus" in out
     assert cli.cell("") == "" and cli.cell("=1+1") == "'=1+1" and cli.cell(-3) == "-3"

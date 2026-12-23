@@ -23,7 +23,9 @@ def slim(cov):
                          "log_sources": [{k: s[k] for k in ("name", "channel", "collected")} for s in a["log_sources"]],
                          "rules": [{k: r[k] for k in ("id", "tier", "live", "terms")} for r in a["rules"]]})
         keep = ("id", "name", "tactics", "parent", "claimed_by", "groups", "groups_all", "tactic_weight", "priority")
-        out.append({**{k: t[k] for k in keep}, "analytics": rows})
+        detected = [{k: d[k] for k in ("id", "basis", "terms")} for d in t.get("detected_by") or []]
+        used |= {d["id"] for d in detected}
+        out.append({**{k: t[k] for k in keep}, "detected_by": detected, "analytics": rows})
     return {**{k: cov[k] for k in ("scope", "totals", "mistagged", "unmapped_sources")}, "techniques": out,
             "rules": {i: {k: cov["rules"][i][k] for k in ("title", "origin")} for i in sorted(used)}}
 

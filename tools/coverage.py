@@ -4,7 +4,7 @@
     python tools/coverage.py out/ --telemetry archives_sample.jsonl --evidence verification/05-precision.json \\
         -o coverage/ --layer --html
 
-<rules> is a folder `sigmaforge migrate` wrote. Writes coverage.json, gaps.csv and techniques.csv; --layer adds two
+<rules> is a folder `sigmaforge migrate` wrote. Writes coverage.json, gaps.csv and techniques.csv; --layer adds three
 ATT&CK Navigator layers and --html one self-contained page. Nothing is sent anywhere. From the telemetry sample only
 decoder names, Windows channels and event codes are kept, never log content.
 """
@@ -45,12 +45,12 @@ def write_csv(cov, out):
     with open(os.path.join(out, "techniques.csv"), "w", encoding="utf-8-sig", newline="") as handle:
         w = csv.writer(handle)
         w.writerow(["technique", "name", "tactics", "in_scope", "satisfied", "analytics_with_telemetry", "analytics_in_scope",
-                    "percent_feasible", "percent_raw", "rules_claiming", "groups", "priority"])
+                    "percent_feasible", "percent_raw", "rules_claiming", "groups", "priority", "rules_detecting_any_events"])
         for t in cov["techniques"]:
             w.writerow([cell(x) for x in (
                 t["id"], t["name"], ", ".join(t["tactics"]), "yes" if t["in_scope"] else "no", t["satisfied"],
                 t["analytics_total"] - t["telemetry_gap"], t["analytics_total"], t["coverage_feasible"], t["coverage_raw"],
-                len(t["claimed_by"]), t["groups"], t["priority"])])
+                len(t["claimed_by"]), t["groups"], t["priority"], len(t.get("detected_by") or []))])
 
 
 def summary(cov):
@@ -58,6 +58,9 @@ def summary(cov):
     return "\n".join([
         f"ATT&CK {cov['scope']['attack_version']}, platforms: {', '.join(cov['scope']['platforms'])}",
         f"Claimed    {n['techniques_claimed']} of {n['techniques_in_scope']} techniques in scope carry a rule's tag (unchecked)",
+        f"Detected   {n['techniques_detected']} of {n['techniques_in_scope']} techniques in scope: a rule claims it and tests a word ATT&CK "
+        f"uses for it, on any events ({n['techniques_detected_elsewhere']} only through events no analytic names; about 9 in 10 "
+        "right when checked by hand; telemetry not applied)",
         f"Analytic   {n['satisfied']} of {feasible} analytics satisfied ({n['coverage_feasible']}%; {n['analytics_total']} in scope minus {n['telemetry_gap']} without telemetry); "
         f"{n['satisfied'] + n['satisfied_without_telemetry']} of all {n['analytics_total']} ({n['coverage_raw']}%)",
         f"           {n['needs_review']} more have a rule that claims them and needs a check by hand; "

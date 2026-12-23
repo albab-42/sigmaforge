@@ -29,7 +29,7 @@ lint-rules:
 	$(PY) -m sigmaforge.cli lint $(RULES) --fail-on error
 
 docker:
-	docker build -t sigmaforge:4.0.0rc10 .
+	docker build -t sigmaforge:4.0.0rc11 .
 
 docker-run:
 	docker compose up -d --build

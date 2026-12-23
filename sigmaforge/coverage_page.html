@@ -24,7 +24,7 @@ button { cursor: pointer; }
 .panel p button { margin: 2px; }
 button:hover { background: var(--accent-soft); }
 header { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: end; justify-content: space-between; }
-.layers { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.layers { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; display: grid; gap: 8px; align-content: start; }
 .fig { font-size: 30px; line-height: 1.1; font-weight: 650; font-variant-numeric: tabular-nums; }
 .fig small { font-size: 15px; font-weight: 400; color: var(--text-2); }
@@ -53,6 +53,7 @@ header { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: end; justif
 .unproven > * { background: var(--surface); justify-self: start; padding: 0 3px; border-radius: 2px; }
 .out { background: var(--line); color: var(--text-2); border-color: transparent; }
 .review { border-color: var(--todo); border-width: 2px; }
+.elsewhere { border-color: var(--l3); border-width: 2px; border-style: dashed; }
 .cell[aria-pressed="true"] { outline: 3px solid var(--accent); outline-offset: 1px; }
 .cell:hover { filter: none; box-shadow: 0 0 0 2px var(--accent); }
 .two { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
@@ -77,7 +78,7 @@ footer { color: var(--text-2); font-size: 12px; max-width: 120ch; }
   <div><h1>ATT&amp;CK use-case coverage</h1><p class="muted" id="scope"></p></div>
   <button id="theme" type="button">Dark or light</button>
 </header>
-<section class="layers" id="layers" aria-label="Three separate answers"></section>
+<section class="layers" id="layers" aria-label="Four separate answers"></section>
 <section class="read" id="read" aria-label="How to read this"></section>
 <section class="two" aria-labelledby="mh">
   <h2 id="mh">What the rules observe, by tactic</h2>
@@ -143,12 +144,15 @@ const feasible = T.analytics_total - T.telemetry_gap;
 $("layers").append(
   panel("1. Claimed by tag", String(T.techniques_claimed), `of ${T.techniques_in_scope} techniques in scope`, "Someone wrote the technique on a rule. Nothing here is checked.",
     [[T.rules_claiming, `of ${T.rules} rules carry a technique tag`], [T.rules_mistagged, "of those claim something ATT&CK's analytics do not back with the events the rule reads"]]),
-  panel("2. Observed by rule logic", pct(T.satisfied, feasible), `${T.satisfied} of ${feasible} analytics`, !D.scope.telemetry_sample ? "Every analytic in scope is counted, whether you collect its events or not." : `Out of ${T.analytics_total} analytics in scope, less ${T.telemetry_gap} without telemetry. Counting those too: ${pct(T.satisfied + T.satisfied_without_telemetry, T.analytics_total)} of ${T.analytics_total}.`,
+  panel("2. Detected by rule logic, any events", String(T.techniques_detected), `of ${T.techniques_in_scope} techniques in scope`,
+    "A rule claims the technique and tests a word ATT&CK uses for it, on whatever events it reads: a PowerShell rule for WriteProcessMemory counts for process injection, though the analytic asks for Sysmon events. Checked by hand on samples, about 9 in 10 of these are right, against every one under 3. Telemetry is not applied.",
+    [[T.techniques_detected_analytic, "of these meet one of ATT&CK's analytics (below; there telemetry is applied)"], [T.techniques_detected_elsewhere, "only through events ATT&CK's analytics do not name"]]),
+  panel("3. Observed as ATT&CK's analytic asks", pct(T.satisfied, feasible), `${T.satisfied} of ${feasible} analytics`, !D.scope.telemetry_sample ? "Every analytic in scope is counted, whether you collect its events or not." : `Out of ${T.analytics_total} analytics in scope, less ${T.telemetry_gap} without telemetry. Counting those too: ${pct(T.satisfied + T.satisfied_without_telemetry, T.analytics_total)} of ${T.analytics_total}.`,
     [...(D.scope.evidence_rules ? [[T.validated, "of these have fired on real telemetry"]] : []), [T.satisfied - T.validated, D.scope.evidence_stale ? `have not been shown to fire as they are now (${plural(D.scope.evidence_stale, "rule")} changed since the test)` : "have not been shown to fire"], [T.needs_review, "more have a rule that claims them and needs a check by hand"]]),
-  !D.scope.telemetry_sample ? el("div", "panel", el("h2", "", "3. Telemetry"), el("p", "fig", "Not measured"),
+  !D.scope.telemetry_sample ? el("div", "panel", el("h2", "", "4. Telemetry"), el("p", "fig", "Not measured"),
     el("p", "muted", "No telemetry sample was given, so a gap here may be a missing rule or a log source you do not collect. tools/coverage.py reads a sample and tells them apart."),
     el("p", "muted", "The scope is the platforms your rules read.")) :
-  panel("3. Telemetry", String(T.rule_gap), "analytics where no rule is shown to cover it", "Events are collected, so this is detection work: write a rule, or check the one that claims it.",
+  panel("4. Telemetry", String(T.rule_gap), "analytics where no rule is shown to cover it", "Events are collected, so this is detection work: write a rule, or check the one that claims it.",
     [[T.telemetry_gap, "where nothing is collected: ask for the log source"], [T.unknown, "unknown: the log source is not in the map (counted as not covered)"], [T.event_not_in_sample, "where the source is collected but the sample does not hold the event"]]));
 for (const line of [
   "100% is not the goal. Each percentage states what it is measured against; what was left out is named beside it.",
@@ -161,17 +165,17 @@ for (const line of [
 for (const p of D.scope.platforms) $("platform").append(new Option(p, p));
 const legend = (cls, text) => el("span", "", el("i", "sw " + cls), text);
 $("legend").append(legend("", "0%"), legend("proven c1", "up to 25%"), legend("proven c2", "up to 50%"), legend("proven c3", "up to 75%"), legend("proven c4", "over 75%"),
-  legend("unproven c3", "satisfied, never shown to fire"), legend("review", "claimed, needs a check by hand"), legend("out", "out of scope or no telemetry"));
+  legend("unproven c3", "satisfied, never shown to fire"), legend("review", "claimed, needs a check by hand"), legend("elsewhere", "detected through other events"), legend("out", "out of scope or no telemetry"));
 const children = new Map();
 for (const t of D.techniques) if (t.parent) children.set(t.parent, [...(children.get(t.parent) || []), t]);
 const shade = (n) => {
   if (!n.of) return "out";
-  if (!n.sat) return n.review ? "review" : "";
+  if (!n.sat) return n.review ? "review" : n.elsewhere ? "elsewhere" : "";
   const p = n.sat / n.of;
   return `${n.proven ? "proven" : "unproven"} c${p <= .25 ? 1 : p <= .5 ? 2 : p <= .75 ? 3 : 4}`;
 };
 const cell = (t, rows, sub) => {
-  const n = tally(rows), b = el("button", `cell ${sub ? "sub " : ""}${shade(n)}`, el("b", "", t.name), el("i", "", n.total ? (n.of ? `${n.sat} of ${n.of}` : "no telemetry") : "out of scope"));
+  const n = { ...tally(rows), elsewhere: !view.origin && !view.fired && t.detected_by.some((d) => d.basis === "claim") }, b = el("button", `cell ${sub ? "sub " : ""}${shade(n)}`, el("b", "", t.name), el("i", "", n.total ? (n.of ? `${n.sat} of ${n.of}` : "no telemetry") : "out of scope"));
   b.type = "button"; b.dataset.id = t.id; b.setAttribute("aria-pressed", String(view.pick === t.id));
   b.title = `${t.id} ${t.name}\n${n.sat} of ${n.of} analytics satisfied, ${n.proven} fired on real telemetry${n.gap ? `, ${n.gap} without telemetry` : ""}${n.review ? `\n${n.review} waiting for a check by hand` : ""}`;
   b.onclick = () => pick(t.id);
@@ -210,6 +214,15 @@ function analytic(a) {
   return el("div", "analytic", el("p", "", el("b", "", a.platforms.join(", ")), " ", el("span", "tag " + cls, word), " ", a.review ? el("span", "tag todo", "Needs a check by hand") : null, " ", el("span", "muted mono", a.id)),
     el("p", "", a.why), a.text ? el("p", "muted", `ATT&CK: ${a.text}`) : null, sources, a.rules.length ? rules : null);
 }
+function detectedBy(t) {
+  const other = t.detected_by.filter((d) => d.basis === "claim");
+  if (!other.length) return null;
+  const list = el("ul");
+  for (const d of other.slice(0, 12)) list.append(el("li", "", el("span", "mono", d.id), ` ${D.rules[d.id].title} `, el("span", "muted", `matches ${d.terms.join(", ")}`)));
+  if (other.length > 12) list.append(el("li", "muted", `and ${other.length - 12} more`));
+  return el("div", "analytic", el("p", "", el("b", "", "Detected through other events"), " ", el("span", "tag", plural(other.length, "rule"))),
+    el("p", "muted", "These claim the technique and test a word ATT&CK uses for it, but read events ATT&CK's analytics do not name. They count under 2, not under 3."), list);
+}
 function pick(id, focus = true) {
   view.pick = id;
   const t = byId.get(id), box = $("detail"), subs = children.get(id) || [];
@@ -218,6 +231,7 @@ function pick(id, focus = true) {
   box.replaceChildren(el("div", "bar", el("h2", "", `${t.id} ${t.name}`), el("span", "muted", t.tactics.map((x) => D.tactics[x].name).join(", ")), close),
     el("p", "", `Priority ${t.priority} = (1 + ${t.groups} groups using it${D.scope.sectors.length ? ` that target ${D.scope.sectors.join(" or ")}, of ${t.groups_all}` : ""}) × tactic weight ${t.tactic_weight}. ` +
       `Claimed by ${plural(t.claimed_by.length, "rule tag")}${t.claimed_by.length ? `: ${t.claimed_by.slice(0, 12).join(", ")}${t.claimed_by.length > 12 ? " and more" : ""}` : ""}.`),
+    detectedBy(t),
     ...order(t.analytics).map(analytic));
   if (subs.length) {
     const list = el("p", "", "Sub-techniques: ");

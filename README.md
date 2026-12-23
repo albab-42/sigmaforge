@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.0rc10-00796d?style=flat-square" alt="version: 4.0.0rc10">
+  <img src="https://img.shields.io/badge/version-4.0.0rc11-00796d?style=flat-square" alt="version: 4.0.0rc11">
   <img src="https://img.shields.io/badge/tested%20on-Wazuh%205.0.0-00796d?style=flat-square" alt="tested on: Wazuh 5.0.0">
   <img src="https://img.shields.io/badge/python-3.10%2B-51605e?style=flat-square" alt="python: 3.10+">
   <img src="https://img.shields.io/badge/licence-GPL%20v2-51605e?style=flat-square" alt="licence: GPL v2">
@@ -75,9 +75,10 @@ instead. Without those tags the repaired rules load and stay silent.
 python tools/coverage.py out/ --telemetry archives_sample.jsonl -o coverage/ --layer --html
 ```
 
-**ATT&CK coverage** in the menu opens this for the loaded rules. The command above also writes two ATT&CK Navigator
-layers, `gaps.csv`, `techniques.csv` and `coverage.json`; `out/` is what `migrate` wrote. Three answers stay separate: what
-rule tags claim, what rule logic observes, and what your telemetry allows.
+**ATT&CK coverage** in the menu opens this for the loaded rules. The command above also writes three ATT&CK Navigator
+layers, `gaps.csv`, `techniques.csv` and `coverage.json`; `out/` is what `migrate` wrote. Four answers stay separate: what
+rule tags claim, what rule logic detects on any events, what it observes the way ATT&CK's analytics ask, and what your
+telemetry allows.
 
 Repeat `--telemetry` to merge samples. An event code in none of them counts as not collected, so a short sample reads low.
 `--evidence` takes the rules you have seen fire on real events. It is tied to the exact logic, so editing a rule drops it.
@@ -89,7 +90,9 @@ and reads the right events but matches nothing ATT&CK describes is listed for a 
 
 How low it errs was measured on 60 random rule–technique pairs from Wazuh 5.0.0's own ruleset, judged by hand: every
 credit given was right, and about half of the rules that clearly detect their technique were credited. Read the number as
-a floor.
+a floor. Much of what it misses is caught through events the analytic does not name, such as a PowerShell script block
+for process injection: **Detected by rule logic, any events** counts those, when the rule claims the technique and tests a
+word ATT&CK uses for it. It is looser: about 9 in 10 of its extra credits were right when checked by hand.
 
 - Only Wazuh 5 rules are counted: converted ones, and ones loaded that already were.
 - ATT&CK publishes one analytic per technique and platform. Satisfying it is a baseline, not the end.
