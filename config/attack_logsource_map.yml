@@ -1,6 +1,7 @@
 # Where each ATT&CK log source ends up in Wazuh. Read by sigmaforge/coverage.py.
 #
-# products        integrations whose rules see this source (logsource.product)
+# products        integrations whose rules see this source (logsource.product): SigmaForge writes `windows`,
+#                 Wazuh 5.0.0's own rules name the channel, such as `windows-sysmon`
 # dataset         event.dataset those events carry, when one integration holds several sources
 # provider        the Windows provider, for reference
 # event_code_field  the WCS field holding the event code
@@ -15,22 +16,22 @@
 # Site-specific entries go in attack_logsource_map.local.yml, which is never part of a release.
 sources:
   "WinEventLog:Sysmon":
-    {products: [windows], dataset: sysmon, provider: Microsoft-Windows-Sysmon, event_code_field: event.code,
+    {products: [windows, windows-sysmon], dataset: sysmon, provider: Microsoft-Windows-Sysmon, event_code_field: event.code,
      decoder_hint: [windows_eventchannel], channel: Microsoft-Windows-Sysmon/Operational, platform: Windows, events_configured: true}
   "WinEventLog:Security":
-    {products: [windows], dataset: security, provider: Microsoft-Windows-Security-Auditing, event_code_field: event.code,
+    {products: [windows, windows-security], dataset: security, provider: Microsoft-Windows-Security-Auditing, event_code_field: event.code,
      decoder_hint: [windows_eventchannel], channel: Security, platform: Windows}
   "WinEventLog:System":
-    {products: [windows], dataset: system, event_code_field: event.code,
+    {products: [windows, windows-system], dataset: system, event_code_field: event.code,
      decoder_hint: [windows_eventchannel], channel: System, platform: Windows}
   "WinEventLog:Application":
     {products: [windows], dataset: application, event_code_field: event.code,
      decoder_hint: [windows_eventchannel], channel: Application, platform: Windows}
   "WinEventLog:PowerShell":
-    {products: [windows], dataset: powershell-operational, provider: Microsoft-Windows-PowerShell, event_code_field: event.code,
+    {products: [windows, windows-powershell], dataset: powershell-operational, provider: Microsoft-Windows-PowerShell, event_code_field: event.code,
      decoder_hint: [windows_eventchannel], channel: Microsoft-Windows-PowerShell/Operational, platform: Windows}
   "WinEventLog:Microsoft-Windows-Windows Defender/Operational":
-    {products: [windows], dataset: defender, provider: Microsoft-Windows-Windows Defender, event_code_field: event.code,
+    {products: [windows, windows-defender], dataset: defender, provider: Microsoft-Windows-Windows Defender, event_code_field: event.code,
      decoder_hint: [windows_eventchannel], channel: Microsoft-Windows-Windows Defender/Operational, platform: Windows}
   "WinEventLog:WMI":
     {products: [windows], dataset: wmi-activity, event_code_field: event.code,
@@ -75,6 +76,7 @@ sources:
 # The same happening recorded by two sensors. A rule on one observes what an analytic asks of the other.
 equivalent_events:
   - [["WinEventLog:Sysmon", "1"], ["WinEventLog:Security", "4688"]]      # a process was created
+  - [["WinEventLog:Sysmon", "13"], ["WinEventLog:Security", "4657"]]     # a registry value was set
 
 # Events that are the behaviour, so a rule needs nothing beyond the event code. A judgement made here, not by MITRE:
 # keep it to events with one meaning. (Security 4673 is named for disk wipes, and is mostly something else.)

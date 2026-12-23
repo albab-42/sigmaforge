@@ -15,6 +15,8 @@ import os
 import socket
 from typing import Any, Dict, List, Optional
 
+import yaml
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -287,10 +289,12 @@ def rule_detail(rule_id: str) -> Dict[str, Any]:
     if match is None:
         raise HTTPException(status_code=404, detail=f"rule {rule_id} is not loaded")
     findings = [f for f in workspace.lint().findings if f.rule_id == rule_id]
+    native = match.origin == "wazuh5-rule"       # a Wazuh 5 rule already: shown as it is
     return {
         "id": match.id,
-        "level": match.level,
-        "description": match.description,
+        "level": match.severity if native else match.level,
+        "description": match.title if native else match.description,
+        "yaml": yaml.safe_dump(match.raw, sort_keys=False, allow_unicode=True, width=120) if native else "",
         "groups": match.groups,
         "mitre": match.mitre,
         "parent_sid": match.parent_sid,
@@ -330,9 +334,13 @@ def export(target_format: str) -> PlainTextResponse:
         done = workspace.migration()
         return PlainTextResponse("---\n".join(done.rule_yaml(k) for k in done.docs), headers={
             "Content-Disposition": 'attachment; filename="sigmaforge-export.yml"'})
+    rules = [r for r in workspace.rules if r.origin != "wazuh5-rule"]     # converted into Wazuh 5, never out of it
+    if not rules:
+        raise HTTPException(status_code=400, detail="These are Wazuh 5 rules already. SigmaForge converts into Wazuh 5, "
+                                                    "not out of it.")
     try:
         # a copy: writing Wazuh XML allocates new ids, and the loaded rules must keep theirs
-        output, _warnings = converter.write(copy.deepcopy(workspace.rules), target_format)
+        output, _warnings = converter.write(copy.deepcopy(rules), target_format)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     extension = {"sigma": "yml", "wazuh-xml": "xml", "wazuh5-yaml": "yml", "elastalert2": "yml"}[target_format]

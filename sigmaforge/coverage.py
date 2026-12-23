@@ -90,9 +90,13 @@ def check_map(lsmap, wcs_fields, known_products):
     return faults
 
 
+# Wazuh 5.0.0's own Windows rules name the channel as their product (read from the ruleset of a 5.0.0 server).
+WAZUH_CHANNEL_INTEGRATIONS = {"windows-sysmon", "windows-security", "windows-system", "windows-powershell", "windows-defender"}
+
+
 def known_products(base_dir="."):
     """Integration titles the converter can route to, this site's own included."""
-    out = set(w5.DEFAULT_ROUTES.values()) | set(w5.DISABLED_BY_DEFAULT)
+    out = set(w5.DEFAULT_ROUTES.values()) | set(w5.DISABLED_BY_DEFAULT) | WAZUH_CHANNEL_INTEGRATIONS
     for name in ("w5_routing.yml", "w5_rule_overrides.yml", "w5_rule_overrides.local.yml"):
         path = os.path.join(base_dir, "config", name)
         if os.path.exists(path):
@@ -242,6 +246,25 @@ def rule_words(value, is_regex):
     return out
 
 
+def technique_ids(doc):
+    """The technique ids a Wazuh 5 rule names. Wazuh's SCA rules name a placeholder, {{check.mitre.technique.id}},
+    filled in from the event: that is no claim, and a single id may be written without a list."""
+    mitre = doc.get("mitre") if isinstance(doc.get("mitre"), dict) else {}
+    out = []
+    for kind in ("technique", "subtechnique"):
+        block = mitre.get(kind) if isinstance(mitre.get(kind), dict) else {}
+        ids = block.get("id") or []
+        for i in ids if isinstance(ids, list) else [ids]:
+            i = str(i).strip().upper()
+            if _TECHNIQUE.fullmatch(i):
+                out.append(i)
+    return out
+
+
+_FOCUS_MAX = 3
+_TECHNIQUE = re.compile(r"T\d+(\.\d+)?")
+
+
 class RuleView:
     """What one converted rule requires of an event. Exclusions ('and not filter') are not observations."""
 
@@ -250,9 +273,7 @@ class RuleView:
         self.title = str((doc.get("metadata") or {}).get("title") or doc.get("title") or rid)
         self.product = str((doc.get("logsource") or {}).get("product") or "")
         self.level = str(doc.get("level") or "")
-        mitre = doc.get("mitre") or {}
-        ids = [i for k in ("technique", "subtechnique") for i in (mitre.get(k) or {}).get("id") or []]
-        self.claims = {str(i).upper() for i in ids}
+        self.claims = set(technique_ids(doc))
         # T1059 beside T1059.001 is the parent of what the author meant, not a second claim.
         self.claims -= {c.split(".")[0] for c in self.claims if "." in c}
         self.variants = self._variants(doc["detection"])
@@ -277,13 +298,17 @@ class RuleView:
             for combo in itertools.islice(itertools.product(*blocks), _LIMIT):
                 tests = [(k.split("|")[0], k.split("|")[1:], v if isinstance(v, list) else [v])
                          for b in combo for k, v in b.items()]
-                fields, words = set(), set()
+                fields, words, focus = set(), set(), set()
                 for field, mods, values in tests:
                     if "exists" in mods or field.startswith(_ENVELOPE) or all(str(x) in ("*", "None") for x in values):
                         continue
                     fields.add(field)
-                    words |= set().union(*(rule_words(str(x), "re" in mods) for x in values))
-                out.append({"tests": [t for t in tests if t[0] in _WHERE], "fields": fields, "words": words})
+                    found = set().union(*(rule_words(str(x), "re" in mods) for x in values))
+                    words |= found
+                    # A word the rule cannot do without, not one of a long list of alternatives (any of ten programs).
+                    if len(values) <= _FOCUS_MAX or "all" in mods:
+                        focus |= found
+                out.append({"tests": [t for t in tests if t[0] in _WHERE], "fields": fields, "words": words, "focus": focus})
         # Alternatives that read the same events differ only in what they look for: one entry holds it all.
         merged = {}
         for v in out:
@@ -291,6 +316,7 @@ class RuleView:
             if same is not v:
                 same["fields"] |= v["fields"]
                 same["words"] |= v["words"]
+                same["focus"] |= v["focus"]
         return list(merged.values())
 
     @staticmethod
@@ -438,7 +464,8 @@ def compute(rules, attack, lsmap, scope, telemetry=None, evidence=None, origins=
         key = (entry["name"], tuple(codes))
         if key not in cache:
             found = ((v, *v.reads(entry, codes)) for p in entry["products"] for v in by_product.get(p, ()))
-            cache[key] = [(v, tier, frozenset().union(*(x["words"] for x in variants)), hit)
+            cache[key] = [(v, tier, frozenset().union(*(x["words"] for x in variants)),
+                           frozenset().union(*(x["focus"] for x in variants)), hit)
                           for v, tier, variants, hit in found if tier]
         return cache[key]
 
@@ -446,7 +473,9 @@ def compute(rules, attack, lsmap, scope, telemetry=None, evidence=None, origins=
     for t in attack["techniques"]:
         terms, strong = set(t["terms"]), set(t.get("strong_terms") or [])
         family = {t["id"]}
-        near = family | {t["parent"]} | children[t["id"]]
+        # A rule claiming this technique or one of its children is judged on its full word list. One claiming only the
+        # parent is not: T1216 on a cscript rule says nothing about PubPrn, so it needs the strong terms, like any rule.
+        near = family | children[t["id"]]
         rows = []
         for a in (a for s in t["strategies"] for a in s["analytics"]):
             in_scope = bool(set(a["platforms"]) & set(platforms))
@@ -463,11 +492,13 @@ def compute(rules, attack, lsmap, scope, telemetry=None, evidence=None, origins=
                 states += here
                 srcs.append({**ref, "mapped": True, "collected": here[0]})
                 for (entry, codes), place in zip(places, here):
-                    for v, tier, words, hit in readers(entry, codes):
+                    for v, tier, words, focus, hit in readers(entry, codes):
                         state = place
                         why = {"basis": "", "terms": []}
                         if tier == 2:
-                            found = sorted(words & (terms if v.claims & near else strong))
+                            # Unclaimed, a strong term must be one the rule is built on: a web shell rule listing mshta
+                            # among ten child programs is not a detection of mshta.
+                            found = sorted(words & terms if v.claims & near else focus & strong)
                             means = [c for c in hit if t["id"] in sources.defining.get((entry["name"], c), ())]
                             rare = [c for c in hit if t["id"] in v.claims and c in ref["event_codes"]
                                     and len(asked_by[entry["name"], c]) <= specific_max]

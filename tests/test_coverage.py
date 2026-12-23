@@ -136,6 +136,25 @@ def test_a_rare_event_does_not_spread_from_the_claimed_parent_to_its_children():
     assert [t["satisfied"] for t in res["techniques"]] == [1, 0]
 
 
+def test_a_claimed_parent_does_not_lend_its_children_their_weak_words():
+    r = rule("r", {"event.dataset": "sysmon", "event.code": "1", "process.name": "cscript.exe"}, claims=["T1"])
+    weak = attack(tech("T1", src(SYS, "1")), tech("T1.001", src(SYS, "1"), parent="T1", terms=["cscript"]))
+    strong = attack(tech("T1", src(SYS, "1")), tech("T1.001", src(SYS, "1"), parent="T1", strong=["cscript"]))
+    assert [t["satisfied"] for t in c.compute([r], weak, LSMAP, SCOPE, ALL)["techniques"]][1] == 0
+    assert [t["satisfied"] for t in c.compute([r], strong, LSMAP, SCOPE, ALL)["techniques"]][1] == 1
+
+
+def test_an_unclaimed_strong_term_must_be_what_the_rule_is_built_on():
+    t = tech("T1", src(SYS, "1"), strong=["mshta"])
+    many = ["cmd.exe", "powershell.exe", "mshta.exe", "rundll32.exe", "wscript.exe"]
+    listed = rule("r", {"event.dataset": "sysmon", "event.code": "1", "process.name": many, "process.parent.name": "w3wp.exe"})
+    built = rule("r", {"event.dataset": "sysmon", "event.code": "1", "process.name": "mshta.exe", "process.command_line|contains": "http"})
+    claimed = rule("r", {"event.dataset": "sysmon", "event.code": "1", "process.name": many}, claims=["T1"])
+    assert one([listed], t)[0]["tier"] == 2
+    assert one([built], t)[0]["tier"] == 3
+    assert one([claimed], tech("T1", src(SYS, "1"), terms=["mshta"]))[0]["tier"] == 3
+
+
 def test_auditd_record_type_is_the_event_code():
     t = tech("T1", src("auditd:SYSCALL"), platform="Linux", strong=["useradd"])
     assert one([rule("r", {"event.code|re": "[aA][nN][oO][mM]_", "process.name": "useradd"}, product="auditd")], t)[0]["tier"] == 1

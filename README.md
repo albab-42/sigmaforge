@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.0rc9-00796d?style=flat-square" alt="version: 4.0.0rc9">
+  <img src="https://img.shields.io/badge/version-4.0.0rc10-00796d?style=flat-square" alt="version: 4.0.0rc10">
   <img src="https://img.shields.io/badge/tested%20on-Wazuh%205.0.0-00796d?style=flat-square" alt="tested on: Wazuh 5.0.0">
   <img src="https://img.shields.io/badge/python-3.10%2B-51605e?style=flat-square" alt="python: 3.10+">
   <img src="https://img.shields.io/badge/licence-GPL%20v2-51605e?style=flat-square" alt="licence: GPL v2">
@@ -53,6 +53,7 @@ Choose a folder, and every rule in it and its subfolders gets one result:
 | **Not possible** | Wazuh 5.0.0 has nothing for it, such as CDB lists or a source without a decoder. |
 | **Already broken** | The rule cannot fire today either. |
 | **Never alerts** | Level 0 or `noalert`. Carried into the rules under it, not counted. |
+| **Already Wazuh 5** | A Wazuh 5 rule, such as one of Wazuh's own. Shown as it is and scored for ATT&CK coverage, not counted. |
 
 Of the 3,808 stock Wazuh 4 rules that can alert, 1,294 convert (34.0%). Leaving out what Wazuh 5.0.0 cannot express, that
 is 60.8%. Add your `alerts.json` to see the share by real alerts, which often says more.
@@ -86,7 +87,11 @@ for that behaviour. The last part is checked against ATT&CK's own wording, so it
 and reads the right events but matches nothing ATT&CK describes is listed for a check by hand. Confirm those under
 `confirmed` in `config/coverage_scope.yml`. Platforms and gap weights are set there too.
 
-- Only converted rules are counted.
+How low it errs was measured on 60 random rule–technique pairs from Wazuh 5.0.0's own ruleset, judged by hand: every
+credit given was right, and about half of the rules that clearly detect their technique were credited. Read the number as
+a floor.
+
+- Only Wazuh 5 rules are counted: converted ones, and ones loaded that already were.
 - ATT&CK publishes one analytic per technique and platform. Satisfying it is a baseline, not the end.
 - Of the telemetry sample only decoder names, channels and event codes are kept, never log content. The output still names
   your rules, so treat it as internal.

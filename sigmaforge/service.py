@@ -20,7 +20,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 import yaml
 
 from . import dependencies as deps_mod
-from . import coverage, coverage_html, elastalert, inherit, logsources, migrate, sigma_io, stock, w5, wazuh5_yaml, wazuh_xml, yamlio
+from . import coverage, coverage_html, elastalert, inherit, logsources, migrate, sigma_io, stock, w5, w5_rules, wazuh5_yaml, wazuh_xml, yamlio
 from .fieldmap import FieldMapper
 from .graph import DEFAULT_DOMAINS, build_graph, descendants
 from .lint import lint
@@ -30,7 +30,7 @@ from .models import ConversionResult, Rule
 # of the 5.0.0 betas, which the release does not accept; it is kept for old files only.
 FORMATS = ("sigma", "wazuh-xml", "wazuh5", "wazuh5-yaml", "elastalert2")
 LEGACY_FORMATS = {"wazuh5-yaml": "the Wazuh 5 beta asset format, which 5.0.0 does not load; use wazuh5"}
-SOURCE_NAMES = {"sigma": "Sigma", "wazuh-xml": "Wazuh 4", "elastalert2": "ElastAlert2", "wazuh5-yaml": "Wazuh 5 beta"}
+SOURCE_NAMES = {"sigma": "Sigma", "wazuh-xml": "Wazuh 4", "elastalert2": "ElastAlert2", "wazuh5-yaml": "Wazuh 5 beta", "wazuh5": "Wazuh 5"}
 RULE_EXTENSIONS = (".yml", ".yaml", ".xml")
 ARCHIVES = (".zip", ".tar.gz", ".tgz", ".tar")
 
@@ -100,6 +100,8 @@ def detect_format(text: str, filename: str = "") -> str:
     stripped = text.lstrip()
     if stripped.startswith("<") or "<rule " in stripped[:2000]:
         return "wazuh-xml"
+    if w5_rules.looks_like(text):
+        return "wazuh5"
     if "\ndetection:" in text or text.startswith("detection:") or "logsource:" in text:
         return "sigma"
     if "\nparents:" in text or "\ncheck:" in text or "\nnormalize:" in text:
@@ -158,6 +160,8 @@ class Converter:
             return wazuh5_yaml.load_wazuh5_yaml(text)
         if source_format == "elastalert2":
             return elastalert.load_elastalert(text)
+        if source_format == "wazuh5":
+            return w5_rules.load(text)
         raise ValueError(f"unknown source format {source_format!r}")
 
     # -- writing ----------------------------------------------------------
@@ -204,6 +208,9 @@ class Converter:
         started = time.time()
         if source_format == "auto":
             source_format = detect_format(text, source_name)
+        if source_format == "wazuh5":
+            return ConversionResult(errors=["This is a Wazuh 5 rule already. SigmaForge converts into Wazuh 5, not out of it. "
+                                            "Load it on the Migrate page to see its ATT&CK coverage."])
         if source_format == target_format:
             return ConversionResult(errors=[f"source and target are both '{source_format}'"])
 
@@ -544,7 +551,7 @@ class Workspace:
     def _lint(self):
         low, high = self.converter.settings["local_id_range"]
         return lint(
-            self.rules,
+            [r for r in self.rules if r.origin != "wazuh5-rule"],     # written for Wazuh 5, not checked as Wazuh 4
             graph=self.graph(),
             known_fields=set(self.converter.mapper.known_wazuh_fields()),
             local_range=(low, high),

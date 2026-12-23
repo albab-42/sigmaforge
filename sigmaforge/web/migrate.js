@@ -44,6 +44,21 @@ function draw() {
   const s = data.summary;
   $("#opt-scope").hidden = !mixed();
   links();
+  if (!s.can_alert && s.native) {
+    body.innerHTML = `${readErrors(s)}<section class="panel" aria-label="Result"><div class="headline">
+        <div class="hero">${num(s.native)}</div>
+        <p class="say">${s.native === 1 ? "rule is a Wazuh 5 rule already" : "rules are Wazuh 5 rules already"}, so there is nothing to convert.
+          <small>They are shown as they are. Their ATT&amp;CK coverage is under ATT&amp;CK coverage in the menu.</small></p></div></section>
+      <section class="panel" id="rules-panel"><div class="table-tools"><h2>Rules</h2>
+        <label class="field"><span>Find</span><input type="search" id="row-q" size="26" placeholder="title, file or integration"></label>
+        <select id="row-status" hidden><option value=""></option></select><select id="row-reason" hidden><option value=""></option></select>
+      </div><div class="table-wrap" id="rows"></div></section>`;
+    applySizes(body);
+    $("#row-q").value = view.q;
+    bind();
+    rows();
+    return;
+  }
   if (!s.can_alert) {
     body.innerHTML = `${readErrors(s)}<div class="panel empty"><b>None of these rules can alert</b>
       All ${plural(s.silent, "rule")} are level 0 or marked noalert, so there is nothing to convert.</div>`;
@@ -58,7 +73,8 @@ function draw() {
           <small>Leaving out what Wazuh ${esc(s.target)} cannot express, it is
           ${percent(s.counts.converted, s.counts.converted + s.counts.todo)}.
           ${s.monitors ? `Another ${plural(s.monitors, "rule")} that ${s.monitors === 1 ? "counts events becomes an alerting monitor" : "count events become alerting monitors"}.` : ""}
-          ${s.silent ? `${plural(s.silent, "rule")} never alert in Wazuh 4 and are not counted.` : ""}</small></p>
+          ${s.silent ? `${plural(s.silent, "rule")} never alert in Wazuh 4 and are not counted.` : ""}
+          ${s.native ? `${plural(s.native, "rule")} ${s.native === 1 ? "is a Wazuh 5 rule" : "are Wazuh 5 rules"} already and not counted.` : ""}</small></p>
       </div>
       ${sides(s)}
       <div id="weighed">${weighed()}</div>
@@ -76,7 +92,7 @@ function draw() {
         ${sum(s.own) && sum(s.stock) ? `<label class="field"><span>From</span><select id="row-from"><option value="">all</option>
           <option value="own">your own rules</option><option value="stock">Wazuh's stock rules</option></select></label>` : ""}
         <label class="field"><span>Result</span><select id="row-status"><option value="">all</option>
-          ${[...CLASSES, "silent"].map((c) => `<option value="${c}">${STATUS[c].word}</option>`).join("")}</select></label>
+          ${[...CLASSES, "silent", ...(s.native ? ["native"] : [])].map((c) => `<option value="${c}">${STATUS[c].word}</option>`).join("")}</select></label>
         <label class="field"><span>Reason</span><select id="row-reason"><option value="">any</option>
           ${s.reasons.map((r) => `<option value="${r.key}">${esc(r.label)}</option>`).join("")}</select></label>
       </div>
@@ -290,7 +306,7 @@ function rows() {
     <tbody>${list.slice(0, view.shown).map((r) => `<tr data-key="${esc(r.key)}" class="${r.key === view.open ? "on" : ""}">
       <td><button class="rowlink" type="button">${esc(r.id)}</button></td><td class="num">${esc(r.level)}</td>
       <td class="title">${esc(r.title)}</td><td>${statusTag(r.status)}</td>
-      <td class="why">${r.status === "converted" ? `${esc(r.integration)}${r.confirm ? ", to review" : ""}` : esc(r.status === "monitor" ? r.detail : r.reason)}</td>
+      <td class="why">${["converted", "native"].includes(r.status) ? `${esc(r.integration)}${r.confirm ? ", to review" : ""}` : esc(r.status === "monitor" ? r.detail : r.reason)}</td>
       ${weights ? `<td class="num">${num(weights.counts.get(r.id))}</td>` : ""}</tr>`).join("")}</tbody></table>
     <div class="more"><span>${view.confirm ? "To review: " : ""}${num(Math.min(view.shown, list.length))} of ${plural(list.length, "rule")}</span>
       ${list.length > view.shown ? `<button class="link" type="button" id="more">Show ${num(Math.min(PAGE, list.length - view.shown))} more</button>` : ""}
@@ -339,6 +355,7 @@ export async function openRule(key) {
         : r.status === "monitor" ? `<p>${esc(r.detail)} A Wazuh 5 rule judges one event, so this is a monitor for the alerting plugin.</p>
           <p class="muted">Create it with <code>POST /_plugins/_alerting/monitors</code>.</p>`
         : r.status === "silent" ? `<p>${esc(r.detail)}</p>`
+        : r.status === "native" ? `<p>A Wazuh 5 rule already, shown as it is. It belongs to the <code>${esc(r.integration)}</code> integration.</p>`
         : `<p>${esc(r.what)}</p><p class="muted">${esc(r.detail)}</p>${/then convert again/.test(r.detail) ? "" : `<p><b>What to do:</b> ${esc(r.todo)}</p>`}`}</section>
       ${confirm.length && ["converted", "monitor"].includes(r.status) ? `<section><h3>Confirm</h3><ul class="notes">${confirm.map((n) => `<li>${esc(n.message)}</li>`).join("")}</ul></section>` : ""}
       ${r.yaml ? `<section><h3>Wazuh 5 rule<span class="push"></span><button class="link" type="button" data-copy="yaml">Copy</button></h3>

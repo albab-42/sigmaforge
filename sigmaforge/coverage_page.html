@@ -136,7 +136,7 @@ const tally = (rows) => {
 };
 
 /* ---- header ---- */
-$("scope").textContent = `ATT&CK ${D.scope.attack_version}. Scope: ${D.scope.platforms.join(", ")}. Built from ${plural(T.rules, "converted Wazuh 5 rule")}.`;
+$("scope").textContent = `ATT&CK ${D.scope.attack_version}. Scope: ${D.scope.platforms.join(", ")}. Built from ${plural(T.rules, "Wazuh 5 rule")}, converted or loaded as they are.`;
 const panel = (title, big, small, text, rows) => el("div", "panel", el("h2", "", title), el("p", "fig", big, " ", el("small", "", small)), el("p", "muted", text),
   el("dl", "", ...rows.flatMap(([n, what]) => [el("dt", "", String(n)), el("dd", "", what)])));
 const feasible = T.analytics_total - T.telemetry_gap;
@@ -152,7 +152,7 @@ $("layers").append(
     [[T.telemetry_gap, "where nothing is collected: ask for the log source"], [T.unknown, "unknown: the log source is not in the map (counted as not covered)"], [T.event_not_in_sample, "where the source is collected but the sample does not hold the event"]]));
 for (const line of [
   "100% is not the goal. Each percentage states what it is measured against; what was left out is named beside it.",
-  "Only rules converted to Wazuh 5 are counted. What Wazuh 4 detects today through rules that did not convert is not in these numbers.",
+  "Only Wazuh 5 rules are counted: rules converted to it, and rules loaded that already were. What Wazuh 4 detects today through rules that did not convert is not in these numbers.",
   "ATT&CK publishes one analytic per technique and platform, as a baseline. Satisfying it does not mean the technique is done.",
   "Hatched means a rule exists but was never shown to fire. Do not count it like a solid cell, and do not set targets on these numbers: weak rules would meet them.",
   `Numbers from another ATT&CK version cannot be compared with these. Version 19 replaced Defense Evasion with Stealth and Defense Impairment.`]) $("read").append(el("p", "", line));

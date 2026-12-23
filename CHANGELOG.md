@@ -2,6 +2,28 @@
 
 Each version below has a Git tag. Version 2 was never archived, so it has no tag.
 
+## 4.0.0rc10 (2026-12-23)
+
+Wazuh 5 rules can be loaded as they are, such as the ruleset Wazuh 5.0.0 ships, to see their ATT&CK coverage.
+
+- A file whose title sits under `metadata` is read as a Wazuh 5 rule. It gets the result **Already Wazuh 5**: shown as it is,
+  passed through byte for byte, and counted in the ATT&CK coverage, but not in the share that converts. Before, it was read as
+  Sigma and converted again, which lost its title and changed its conditions.
+- Explore lists these rules by their Wazuh 5 id and shows each one as it is. Convert and the other export formats refuse
+  them: SigmaForge converts into Wazuh 5, not out of it.
+
+Fixed in the ATT&CK coverage:
+
+- Rules whose product is a Windows channel integration, such as `windows-sysmon`, were never matched to a log source, so
+  Wazuh 5.0.0's own Windows rules could not count. On its ruleset the analytics shown covered went from 38 to 99 of 831.
+- A placeholder such as `{{check.mitre.technique.id}}` in Wazuh's SCA rules was read letter by letter as technique ids.
+- Sysmon event 13 and Security event 4657 both record a registry value being set, and count as the same event.
+- A rule claiming only a parent technique was judged on each sub-technique's full word list, so a certutil decoding rule
+  tagged T1027 counted for HTML Smuggling and SVG Smuggling. It now needs the sub-technique's strong terms, like any rule.
+  On the LOLBAS set this removed 10 wrong credits of 40.
+- A rule that does not claim a technique is credited for it only by a strong term it is built on, not one of a long list
+  of alternatives: a web shell rule listing mshta among ten child programs no longer counts as detecting mshta.
+
 ## 4.0.0rc9 (2026-12-17)
 
 ElastAlert2 rules convert properly. What Wazuh 4 and Sigma rules convert to has not changed.

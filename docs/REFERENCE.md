@@ -213,6 +213,7 @@ sigmaforge/
   wazuh5_yaml.py   the old 5.0.0-beta5 engine asset
   elastalert.py    ElastAlert2 rules
   lucene.py        what an ElastAlert2 filter matches
+  w5_rules.py      rules that are Wazuh 5 rules already, passed through unchanged
   graph.py         dependency graph, domain classification, blast radius
   lint.py          the checks
   coverage.py, coverage_html.py  ATT&CK coverage and its page

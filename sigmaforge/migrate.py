@@ -34,12 +34,13 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import yaml
 
-from . import __version__, monitors, w5
+from . import __version__, monitors, w5, w5_rules
 from . import sysmon_tags as sysmon_tags_module
 from . import yamlio
 from .models import Rule
 
 CLASSES = ("converted", "monitor", "todo", "gap", "defect")
+NOT_XML = ("sigma", "elastalert2", "wazuh5", "wazuh5-rule")
 TARGET_VERSION = "5.0.0"
 MONITOR_LIMIT = 10       # plugins.alerting.monitor.max_monitors, read from a 5.0.0 server
 DRAFT_LIMIT = 200        # plugins.content_manager.max_rules, the same
@@ -231,7 +232,7 @@ class Migration:
         part = lambda own: {c: sum(1 for r in self.rows if r["own"] == own and r["status"] == c) for c in CLASSES}
         return {
             "own": part(True), "stock": part(False), "repairable": self.repairable,
-            "counts": counts, "silent": count.get("silent", 0), "can_alert": can_alert,
+            "counts": counts, "silent": count.get("silent", 0), "native": count.get("native", 0), "can_alert": can_alert,
             "share": round(100 * counts["converted"] / can_alert, 1) if can_alert else 0.0,
             "share_expressible": round(100 * counts["converted"] / expressible, 1) if expressible else 0.0,
             "load": {"all": everything, "own": self.to_load(own_only=True)},
@@ -403,7 +404,7 @@ def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[s
     with the same id wins, as in Wazuh); `sigma` is (file name, document). `only` limits the
     result to these rule ids while the rest still resolve parents and exceptions."""
     target = target or w5.W5Target(converter.base_dir)
-    xml = [r for r in rules if r.origin not in ("sigma", "elastalert2", "wazuh5")]
+    xml = [r for r in rules if r.origin not in NOT_XML]
     repaired, repairable = sysmon_tags_module.repair(xml, converter.stock)
     if only is not None:
         repairable &= only
@@ -472,6 +473,19 @@ def run(converter: Any, rules: Sequence[Rule], sigma: Sequence[Tuple[str, Dict[s
         elif status == "converted":
             out.docs[key] = res.doc
     _add_monitors(out, rows, folded, target, child_alerts, alerts)
+    for r in (r for r in rules if r.origin == "wazuh5-rule"):     # Wazuh 5 rules already: nothing to convert
+        if only is not None and r.title not in only:
+            continue
+        key, n = r.title, 2
+        while key in rows:
+            key, n = f"{r.title} #{n}", n + 1
+        rows[key] = {
+            "key": key, "id": str(r.id or key), "title": r.title, "level": r.severity, "file": os.path.basename(r.source_name or ""),
+            "own": r.author != w5_rules.WAZUH_AUTHOR, "format": "wazuh5", "status": "native", "reason_key": "", "reason": "",
+            "detail": "", "integration": str(r.logsource.get("product", "")), "enable": False, "confirm": False,
+            "notes": [], "problems": [],
+        }
+        out.docs[key] = r.raw
     out.rows = list(rows.values())
     return out
 
@@ -521,7 +535,7 @@ def counted_rules(rules: Sequence[Rule], scope: Sequence[Rule], stock: Any) -> L
     """The rules that counting rules in `rules` count and that are not among them: from the loaded ruleset, else
     from the stock rules."""
     own = {str(r.id) for r in rules}
-    loaded = {str(r.id): r for r in scope if r.id and r.origin not in ("sigma", "elastalert2", "wazuh5")}
+    loaded = {str(r.id): r for r in scope if r.id and r.origin not in NOT_XML}
     by_group = _groups([*loaded.values(), *rules])
     found: Dict[str, Rule] = {}
     for r in rules:
@@ -544,7 +558,7 @@ def context_for(rules: Sequence[Rule], scope: Sequence[Rule]) -> List[Rule]:
     by_group: Dict[str, List[str]] = {}
     children: Dict[str, List[str]] = {}
     for r in scope:
-        if not r.id or r.origin in ("sigma", "elastalert2", "wazuh5"):
+        if not r.id or r.origin in NOT_XML:
             continue
         by_id.setdefault(str(r.id), []).append(r)
         for g in r.groups:

@@ -108,6 +108,7 @@ export const STATUS = {
   gap: { word: "Not possible", long: "not possible in Wazuh 5.0.0" },
   defect: { word: "Already broken", long: "already broken" },
   silent: { word: "Never alerts", long: "never alert" },
+  native: { word: "Already Wazuh 5", long: "already Wazuh 5" },
 };
 export const statusTag = (status) =>
   `<span class="status"><i class="swatch fill-${status}"></i>${STATUS[status].word}</span>`;

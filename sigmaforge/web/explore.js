@@ -327,7 +327,7 @@ function note(shown) {
   const used = new Set([...shown.ids].map((id) => tone(graph.nodes.get(id))));
   const names = $("#tree-colour").value === "level"
     ? [["l0", "Level 0"], ["l1", "1 to 6"], ["l2", "7 to 9"], ["l3", "10 to 12"], ["l4", "13 and up"]]
-    : ["converted", "todo", "gap", "defect", "silent"].map((k) => [k, STATUS[k].word]);
+    : ["converted", "todo", "gap", "defect", "native", "silent"].map((k) => [k, STATUS[k].word]);
   let text;
   if (shown.flow) text = shown.flow;
   else if (!shown.ids.size) text = view.domain ? "No rule matches in this list." : "No rule matches.";
@@ -405,10 +405,11 @@ function details(rule) {
     ${view.flow === rule.id ? `<span data-flow hidden></span>`
       : `<section><button class="btn" type="button" data-flow>View rule tree</button></section>`}
     ${status.has(rule.id) ? `<section><h3>In Wazuh 5</h3>${statusTag(status.get(rule.id))}</section>` : ""}
-    <section><h3>Conditions</h3>${rule.decoder ? `<div class="cond"><em>decoded as</em> ${esc(rule.decoder)}</div>` : ""}${rule.conditions.length || rule.decoder
+    ${rule.yaml ? `<section><h3>Wazuh 5 rule</h3><pre class="code block" tabindex="0">${highlight(rule.yaml)}</pre></section>`
+      : `<section><h3>Conditions</h3>${rule.decoder ? `<div class="cond"><em>decoded as</em> ${esc(rule.decoder)}</div>` : ""}${rule.conditions.length || rule.decoder
       ? rule.conditions.map((m) => `<div class="cond"><em>${m.negate ? "not " : ""}</em>${esc(m.field === "_keyword" ? "log text" : m.field)}
           <em>${WORDS[m.operator] || esc(m.operator)}</em> ${esc(clip(m.values.join(" | "), 400))}</div>`).join("")
-      : `<p class="muted">None of its own. It matches whatever its parent matches.</p>`}</section>
+      : `<p class="muted">None of its own. It matches whatever its parent matches.</p>`}</section>`}
     ${c ? `<section><h3>Counts</h3><dl class="kv">
         ${c.frequency ? `<dt>Threshold</dt><dd>${esc(c.frequency)} in ${esc(c.timeframe || "?")} seconds</dd>` : ""}
         ${c.if_matched_sid ? `<dt>Alerts of rule</dt><dd>${esc(c.if_matched_sid)}</dd>` : ""}
