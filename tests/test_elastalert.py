@@ -181,3 +181,23 @@ def test_malformed_settings_and_huge_queries_are_survived(conv):
         assert conv.convert(HEAD.format("frequency", extra, QUERY), "elastalert2", "wazuh5").output == ""
     with pytest.raises(lucene.QueryError):
         lucene.parse("a:(" + " OR ".join(f"x{i}" for i in range(20000)) + ")")
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("data.win.eventdata.eventType:SetValue", "event.action: registry-value-modified"),
+    ("data.win.eventdata.eventType:/[Ss][Ee][Tt][Vv][Aa][Ll][Uu][Ee]/", "event.action: registry-value-modified"),
+    ("data.win.eventdata.eventType:(CreateKey OR DeleteKey)", "registry-key-created"),
+])
+def test_sysmon_eventtype_is_stored_rewritten_on_5(conv, query, expected):
+    """5.0.0's windows-sysmon decoder overwrites EventType in event.action (lab VM end-to-end run)."""
+    out = conv.convert(HEAD.format("any", "", query + " AND data.win.eventdata.targetObject:*Run*"),
+                       "elastalert2", "wazuh5").output
+    assert expected in out and "SetValue" not in out and "[sS][eE][tT]" not in out
+
+
+def test_two_tests_on_one_field_both_survive(conv):
+    """A case-folded `contains` and an exact value on one field are two tests; one was dropped (lab VM run)."""
+    rule = HEAD.format("any", "", "data.win.eventdata.commandLine:/.*[Ss]et[Nn]otify.*/ AND data.win.eventdata.commandLine:cmd.exe")
+    out = conv.convert(rule, "elastalert2", "wazuh5").output
+    assert "process.command_line|re: '[Ss]et[Nn]otify'" in out
+    assert "process.command_line: cmd.exe" in out

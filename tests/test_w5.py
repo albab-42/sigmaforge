@@ -181,3 +181,55 @@ def test_preflight_rejects_product_with_space():
 def test_compliance_groups_become_compliance_block():
     got = w5._w4_compliance(["pci_dss_10.2.4", "nist_800_53_AU.14", "gdpr_IV_35.7.d", "authentication_failed"])
     assert got == {"pci_dss": ["10.2.4"], "nist_800_53": ["AU-14"], "gdpr": ["IV_35.7.d"]}
+
+
+def _det(r):
+    return {k: v for k, v in r.doc["detection"].items() if k != "condition"} if r.doc else {}
+
+
+def test_sysmon_eventtype_becomes_what_the_5_decoder_stores():
+    """5.0.0 overwrites EventType: every Sysmon 13 is registry-value-modified (lab VM replay)."""
+    r = sigma({"sel": {"EventType": "SetValue", "TargetObject|contains": "\\Run\\"}, "condition": "sel"},
+              category="registry_set")
+    assert _det(r)["sel"]["event.action"] == "registry-value-modified"
+    r = sigma({"sel": {"EventType|contains": "Key"}, "condition": "sel"}, category="registry_event")
+    assert sorted(_det(r)["sel"]["event.action"]) == ["RenameKey", "registry-key-created", "registry-key-deleted"]
+    r = sigma({"sel": {"EventType": "DeleteValue"}, "condition": "sel"}, category="registry_delete")
+    assert _det(r)["sel"]["event.action"] == "DeleteValue"
+
+
+def test_eventtype_no_sysmon_value_admits_is_blocked():
+    r = sigma({"sel": {"EventType": "NoSuchType"}, "condition": "sel"}, category="registry_set")
+    assert not r.accepted and any("VALUE-NOT-EMITTED" in p for p in r.problems)
+
+
+@pytest.mark.parametrize("value, pattern, op, lone", [
+    ("C:\\\\Program Files", True, "re", True),        # one literal backslash between ':' and 'P'
+    ("C:\\\\\\\\Program Files", True, "re", False),   # two: what 4.x stores
+    ("\\\\cmd[.]exe$", True, "re", False),            # free left side matches the pair's second half
+    ("txt\\:", False, "contains", True),
+    ("\\cmd.exe", False, "endswith", False),
+    ("\\\\windows\\\\ntds", False, "contains", False),
+    ("C:\\Windows", False, "equals", True),
+    ("[Cc]\\\\\\:\\\\\\\\[Uu]sers", True, "re", True),   # `[Cc]\\\:` asks for C, one backslash, ':'
+])
+def test_lone_backslash_is_one_4x_could_never_match(value, pattern, op, lone):
+    assert w5._lone_backslash(value, pattern, op) is lone
+
+
+def test_exact_term_rewrite_keeps_a_second_test_on_the_field():
+    r = sigma({"sel": {"CommandLine|contains": "notify", "CommandLine": "123"}, "condition": "sel"})
+    sel = _det(r)["sel"]
+    assert "process.command_line|re" in sel and sel.get("process.command_line") == "123", sel
+
+
+@pytest.mark.parametrize("value, pattern, out", [
+    ('name=\\"domain admins\\"', False, 'name="domain admins"'),   # 4.x stores a quote as \"
+    ('\\\\\\"C:\\\\\\\\x', False, '\\"C:\\\\x'),                   # an escaped backslash, then a quote
+    ('\\\\\\"C:', True, '\\"C:'),                                  # pattern: `\\` + `\"` is the quote's escape
+    ('\\\\\\\\x', True, '\\\\x'),
+])
+def test_wazuh4_quote_escape_is_undone(value, pattern, out):
+    """Real 4.x alerts: 281 of 281 quotes in Windows values are stored as \\" (alerts sample)."""
+    assert w5._halve_backslashes(value, pattern) == out
+    assert not w5._lone_backslash(value, pattern, "contains")

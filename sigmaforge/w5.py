@@ -467,6 +467,77 @@ def _matches_all(values: Sequence[Any], op: str, flavor: Optional[str], text: st
     return False
 
 
+# Sysmon's EventType, as the 5.0.0 windows-sysmon decoder stores it. Events 12-14 copy it into
+# event.action and then overwrite three values: 12 CreateKey -> registry-key-created, 12 DeleteKey ->
+# registry-key-deleted, and every 13 -> registry-value-modified. Events 17/18 copy it into event.reason.
+# WMI events 19-21 do not carry it. Read from the decoder in the 5.0.0 content index, and confirmed by
+# engine replay of a Sysmon 13 event (event.action registry-value-modified, EventType nowhere else).
+SYSMON_EVENT_TYPES: Dict[str, Tuple[Optional[str], Optional[str]]] = {
+    "CreateKey": ("event.action", "registry-key-created"),
+    "DeleteKey": ("event.action", "registry-key-deleted"),
+    "SetValue": ("event.action", "registry-value-modified"),
+    "DeleteValue": ("event.action", "DeleteValue"),
+    "RenameKey": ("event.action", "RenameKey"),
+    "CreatePipe": ("event.reason", "CreatePipe"),
+    "ConnectPipe": ("event.reason", "ConnectPipe"),
+    "WmiFilterEvent": (None, None),
+    "WmiConsumerEvent": (None, None),
+    "WmiBindingEvent": (None, None),
+}
+
+
+def _admits(values: Sequence[Any], op: str, ci: bool, text: str, osregex: bool = False) -> Optional[bool]:
+    """Does one of the values match `text`? None when that cannot be read with certainty."""
+    for v in values:
+        v = str(v)
+        if op == "re":
+            if osregex:
+                if not re.fullmatch(r"\^?[\w .-]+\$?", v):     # only plain literals read the same in OS_Regex
+                    return None
+                got = _matches_all([v], "re", "osregex", text)
+            else:
+                try:
+                    got = re.search(v, text, re.I if ci else 0) is not None
+                except re.error:
+                    return None
+        elif op in ("equals", "contains", "startswith", "endswith"):
+            a, b = (v.lower(), text.lower()) if ci else (v, text)
+            got = {"equals": b == a, "contains": a in b, "startswith": b.startswith(a), "endswith": b.endswith(a)}[op]
+        else:
+            return None
+        if got:
+            return True
+    return False
+
+
+def _sysmon_event_type(name: str, values: Sequence[Any], op: str, ci: bool,
+                       osregex: bool = False) -> Tuple[str, List[str]]:
+    """Rewrite a test on Sysmon's EventType as the field and values 5.0.0 stores (SYSMON_EVENT_TYPES).
+
+    The vocabulary is closed, so any operator is read exactly: the source test is run against every
+    value Sysmon writes, and the ones it admits become an exact test on what the decoder stores.
+    """
+    hits = []
+    for raw in SYSMON_EVENT_TYPES:
+        got = _admits(values, op, ci, raw, osregex)
+        if got is None:
+            raise Block("VALUE-TRANSLATION", f"'{name}': cannot tell which Sysmon EventType values "
+                                             f"{list(values)[:3]} admit, and 5.0.0 rewrites them")
+        if got:
+            hits.append(raw)
+    if not hits:
+        raise Block("VALUE-NOT-EMITTED", f"'{name}' admits none of the EventType values Sysmon writes "
+                                           f"({', '.join(SYSMON_EVENT_TYPES)})")
+    fields = {SYSMON_EVENT_TYPES[h][0] for h in hits}
+    if None in fields:
+        raise Block("FIELD-NOT-EMITTED", f"'{name}': the 5.0.0 decoder does not carry the EventType of "
+                                         f"WMI events ({', '.join(h for h in hits if not SYSMON_EVENT_TYPES[h][0])})")
+    if len(fields) > 1:
+        raise Block("VALUE-TRANSLATION", f"'{name}' admits registry and pipe EventType values, which 5.0.0 "
+                                         "stores in two different fields")
+    return fields.pop(), [SYSMON_EVENT_TYPES[h][1] for h in hits]
+
+
 def _security_audit_only(rule: Rule) -> bool:
     """The rule admits only Security-channel events with an ID of 4608 or more."""
     def pinned(conds: Sequence[Any]) -> Tuple[bool, bool]:
@@ -1491,6 +1562,11 @@ class Compiler:
             if field_name in self.t.value_maps:
                 vmap = self.t.value_maps[field_name]
                 vals = [vmap.get(str(v).lower(), v) for v in vals]
+            if field_name.lower() == "eventtype" and wcs == "event.action" and op != "exists":
+                wcs, vals = _sysmon_event_type(field_name, vals, op, ci)
+                op, ci = "equals", False
+                out.note("EVENTTYPE-REWRITTEN", "info", f"Sysmon EventType test rewritten as {wcs} {vals}, "
+                                                        "the values the 5.0.0 decoder stores")
             if how == "hashes":
                 frags = self._hashes(out, vals, ls, op)
                 alternatives = [dict(a, **f) for a in alternatives for f in frags]
@@ -2174,8 +2250,10 @@ class Compiler:
                 if not isinstance(item, dict):
                     continue
                 for key, value in _exact_terms(item).items():
-                    item.pop(key[:-3] if key.endswith("|re") else f"{key}|re", None)
-                    item[key] = value
+                    if key not in item:     # `key|re` rewritten as an exact term; anything else is untouched
+                        # (popping a twin unconditionally dropped one of `f|re` + `f`, two tests on one field)
+                        item.pop(f"{key}|re")
+                        item[key] = value
                 for key in list(item):
                     if "|re" in key:
                         val = item[key]
@@ -2439,6 +2517,12 @@ class Compiler:
             raise Block("META-RULE-REFERENCE", f"'{name}' tests another rule's metadata; a Wazuh 5 rule "
                                                 "evaluates events, not other rules' alerts")
         if wazuh4 and low.startswith("win."):
+            if any(_lone_backslash(str(v), op == "re", op) for v in values):
+                # ceil(k/2) keeps a lone backslash as one: what the author meant, but not what 4.x did.
+                out.note("WIN-BACKSLASH-LONE", "attention",
+                         f"'{name}' asks for a single backslash between two characters, but Wazuh 4 stores every "
+                         "backslash of a Windows value twice, so this test never matched on Wazuh 4. Wazuh 5 "
+                         "stores one, so the converted rule can: check the value says what was meant")
             halved = [_halve_backslashes(v, op == "re") for v in values]
             if halved != values:
                 out.note("WIN-BACKSLASH", "info", "Wazuh 4 stores each backslash of a Windows event value "
@@ -2511,6 +2595,13 @@ class Compiler:
                 if op != "equals" or not set(values) <= set(vmap):
                     raise Block("VALUE-TRANSLATION", f"'{name}' is stored as a direction; only true or false can be tested")
                 values = [vmap[v] for v in values]
+            if wazuh4 and low == "win.eventdata.eventtype" and op != "exists":
+                ci = (flavor == "pcre2-ci" or (flavor == "osregex" and OSREGEX_CASE_INSENSITIVE)) if op == "re" \
+                    else flavor in ("ci", "osmatch")
+                wcs, values = _sysmon_event_type(name, values, op, ci, osregex=flavor == "osregex")
+                out.note("EVENTTYPE-REWRITTEN", "info", f"Sysmon EventType test rewritten as {wcs} {values}, "
+                                                        "the values the 5.0.0 decoder stores")
+                return self.match(out, wcs, "equals", values, ci=False)
             if wcs in self.t.not_emitted:
                 raise Block("FIELD-NOT-EMITTED", f"'{name}' maps to '{wcs}', which no 5.0.0 decoder "
                                                  f"writes: {self.t.not_emitted[wcs]}")
@@ -2683,12 +2774,45 @@ def _dialect_sensitive(values: Sequence[str]) -> bool:
     return any(_DIALECT_SENSITIVE.search(str(v)) or "." in str(v) for v in values)
 
 
-def _halve_backslashes(value: str, is_pattern: bool) -> str:
-    """Undo Wazuh 4's doubled backslashes in eventchannel values.
+_FIXED = re.compile(r"[\w: -]")
 
-    In a pattern a literal backslash is the two-character token `\\\\`; a run
-    of k such tokens becomes ceil(k/2). In a literal, a run of r backslash
-    characters becomes ceil(r/2).
+
+def _lone_backslash(value: str, is_pattern: bool, op: str) -> bool:
+    """An odd run of literal backslashes held between two fixed characters.
+
+    4.x stores every backslash of a Windows value twice, so such a run can never match there
+    (`C:\\Program`), while one with a free side can (`\\cmd.exe` matches the second of the pair).
+    """
+    if is_pattern:
+        for m in re.finditer(r"(?:\\\\)+", value):          # `\\` is one literal backslash
+            i, j = m.span()
+            if (j - i) // 2 % 2 == 0 or i == 0 or j >= len(value) or value[j] == '"' or value[j:j + 2] == '\\"':
+                continue            # even, at an edge, or 4.x's escape of a quote
+            left = value[i - 1]
+            # a one-character class (`[Cc]`) is as fixed as a letter
+            right_fixed = _FIXED.fullmatch(value[j]) or value[j] == "[" or \
+                (value[j] == "\\" and value[j + 1:j + 2] in (":", ".", " ", "-"))
+            if (_FIXED.fullmatch(left) or left == "]") and (i < 2 or value[i - 2] != "\\") and right_fixed:
+                return True
+        return False
+    for m in re.finditer(r"\\+", value):
+        i, j = m.span()
+        if (j - i) % 2 == 0 or value[j:j + 1] == '"':
+            continue
+        left_free = i == 0 and op in ("contains", "endswith")
+        right_free = j == len(value) and op in ("contains", "startswith")
+        if not left_free and not right_free:
+            return True
+    return False
+
+
+def _halve_backslashes(value: str, is_pattern: bool) -> str:
+    """Undo Wazuh 4's escaping of eventchannel values: `\\` for a backslash, `\"` for a quote.
+
+    Checked on real 4.x alerts: every quote in a Windows value is stored as `\"` (281 of 281), and
+    866 of 867 odd backslash runs end at a quote. In a pattern a literal backslash is the
+    two-character token `\\\\`; a run of k such tokens becomes ceil(k/2), or (k-1)/2 when it is the
+    escape of a following quote. In a literal, a run of r backslash characters likewise.
     """
     out, i, n = [], 0, len(value)
     while i < n:
@@ -2699,7 +2823,8 @@ def _halve_backslashes(value: str, is_pattern: bool) -> str:
                     while value[i:i + 2] == "\\\\":
                         k += 1
                         i += 2
-                    out.append("\\\\" * ((k + 1) // 2))
+                    quote = value[i:i + 1] == '"' or value[i:i + 2] == '\\"'
+                    out.append("\\\\" * ((k - 1) // 2 if quote and k % 2 else (k + 1) // 2))
                     continue
                 out.append(value[i:i + 2])
                 i += 2
@@ -2708,7 +2833,8 @@ def _halve_backslashes(value: str, is_pattern: bool) -> str:
             while i < n and value[i] == "\\":
                 r += 1
                 i += 1
-            out.append("\\" * ((r + 1) // 2))
+            quote = value[i:i + 1] == '"'
+            out.append("\\" * ((r - 1) // 2 if quote and r % 2 else (r + 1) // 2))
             continue
         out.append(value[i])
         i += 1

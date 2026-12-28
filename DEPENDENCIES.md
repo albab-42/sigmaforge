@@ -365,6 +365,7 @@ no_integration: []                       # sources nothing in Wazuh 5 evaluates
 | `DECODER-UNANCHORED` | `decoded_as` has no counterpart here. Other sources in the same integration may match too. |
 | `DUP-FIELD-MERGED` | Two conditions on one field were joined with `|all`. |
 | `DUP-FIELD-SPLIT` | Two OR-lists on one field were split into two selections. |
+| `EVENTTYPE-REWRITTEN` | A test on Sysmon's EventType now tests what 5.0.0 stores instead: `event.action` `registry-value-modified` for every event 13, `registry-key-created` or `registry-key-deleted` for CreateKey and DeleteKey, and `event.reason` for pipe events. Read from the 5.0.0 decoder and checked by replay. |
 | `EXCEPTION-FOLDED` | A child rule that silences this one in Wazuh 4 became a `not` filter. |
 | `FIELD-CASE` | The field name was found by ignoring upper and lower case. |
 | `FIELD-DERIVED` | The field was read from the 5.0.0 decoder source and not yet seen on a real event. Confirm with one. |
@@ -407,6 +408,7 @@ no_integration: []                       # sources nothing in Wazuh 5 evaluates
 | `W4-RATE-LIMIT` | Wazuh 4 limited how often the alert repeats. Wazuh 5 alerts every time. |
 | `WINDASH` | A flag may start with `-`, `/`, or an en, em or bar dash, as Sigma defines `windash`. Wazuh 5's own modifier covers only the first two. |
 | `WIN-BACKSLASH` | Doubled backslashes were halved. Wazuh 5 stores one where Wazuh 4 stores two. |
+| `WIN-BACKSLASH-LONE` | The Wazuh 4 test asks for one backslash between two characters. Wazuh 4 stores every backslash of a Windows value twice, so the original never matched there. Wazuh 5 stores one, so the converted rule can match. Check that the value says what was meant. |
 
 ## Wazuh 5 beta assets (old format)
 

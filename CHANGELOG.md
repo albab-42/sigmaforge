@@ -2,6 +2,25 @@
 
 Each version below has a Git tag. Version 2 was never archived, so it has no tag.
 
+## Unreleased
+
+Found by running converted ElastAlert rules end to end on Wazuh 5.0.0: raw Windows EventXML through the engine's
+decoders, then the converted rules through the detection engine.
+
+- **Sysmon EventType tests now fire on Wazuh 5.** The 5.0.0 decoder copies EventType into `event.action` and then
+  overwrites it: every event 13 becomes `registry-value-modified`, CreateKey and DeleteKey become `registry-key-created`
+  and `registry-key-deleted`. A converted `EventType: SetValue` test matched nothing. Tests are now rewritten to the stored
+  values for any operator (`EVENTTYPE-REWRITTEN`), pipe events go to `event.reason`, and a test no Sysmon value
+  satisfies is refused (`VALUE-NOT-EMITTED`). Sigma and Wazuh 4 / ElastAlert sources both.
+- **Quotes in Windows values now match on Wazuh 5.** Wazuh 4 stores a Windows value JSON-escaped, a quote as `\"`
+  (281 of 281 quotes in a real alerts sample). Only the doubled backslashes were undone, so a converted test on
+  `name=\"domain admins\"` asked Wazuh 5 for a backslash it never stores. The quote escape is now undone too.
+- **Two tests on one field no longer lose one.** When a case-folded pattern and an exact value tested the same field in
+  one selection, rewriting exact patterns as terms dropped one of the two, so the rule matched more than its source.
+- **New note `WIN-BACKSLASH-LONE`.** A Windows value test with a single backslash between two characters (`C:\Program`)
+  never matched on Wazuh 4, which stores two. The converted rule can match on Wazuh 5, so the change is now pointed out.
+  It fires on 1 of 4,486 stock Wazuh 4 rules (92005).
+
 ## 4.0.0rc11 (2026-12-23)
 
 The ATT&CK coverage gains a second measure of what rule logic catches, **Detected by rule logic, any events**, beside the
