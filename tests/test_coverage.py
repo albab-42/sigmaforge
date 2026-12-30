@@ -312,7 +312,7 @@ def test_html_is_self_contained_and_a_title_cannot_break_out():
 
 
 def test_an_event_seen_in_any_sample_is_collected():
-    """Sysmon 8 was only in the alerts sample, so reading the archives alone called it missing."""
+    """Sysmon 8 is only in the second sample, so reading the first one alone called it missing."""
     merged = c.merge_inventories([telemetry(win("1", 5), decoders=["windows_eventchannel"]), telemetry(win("8"), win("1", 2))])
     assert ["Sysmon/Op", "1", 7] in merged["events"] and ["Sysmon/Op", "8", 1] in merged["events"]
     assert merged["decoders"]["windows_eventchannel"] == 20

@@ -322,9 +322,9 @@ def test_F027_hand_bound_override_sets_field_and_integration():
     (synthetic rule; the real overrides live in config/w5_rule_overrides.yml)."""
     t = w5.W5Target(BASE)
     t.overrides = {"90151": {"keyword_field": "message", "integration5": "lab-network",
-                             "reason": "synthetic VPN status line"}}
-    xml = group(r"""<rule id="90151" level="12"><regex>tunnel\pstatus\pdown</regex>
-      <description>VPN tunnel down</description></rule>""")
+                             "reason": "synthetic uplink status line"}}
+    xml = group(r"""<rule id="90151" level="12"><regex>uplink\pis\poffline</regex>
+      <description>Uplink offline</description></rule>""")
     r = _compile_mode(xml, "block", target=t)["90151"]     # block mode: the override must avoid it
     assert r.accepted, r.problems
     assert r.doc["logsource"]["product"] == "lab-network"
@@ -1041,9 +1041,9 @@ def test_other_lookaheads_stay_blocked():
 
 
 def test_word_boundary_at_the_edges_is_rewritten_exactly():
-    r"""F-066: `.*\b(?:AnyDesk|TeamViewer)\.exe$` (a local rule) was blocked for its \b."""
-    words = ["AnyDesk", "anydesk", "TeamViewer", ".exe", "\\", "x", "_", " ", "-", "9"]
-    _agrees_with_pcre(r"(?i).*\b(?:AnyDesk|TeamViewer)\.exe$", words)
+    r"""F-066: `.*\b(?:RemoteHelp|DeskLink)\.exe$` (an example rule) was blocked for its \b."""
+    words = ["RemoteHelp", "remotehelp", "DeskLink", ".exe", "\\", "x", "_", " ", "-", "9"]
+    _agrees_with_pcre(r"(?i).*\b(?:RemoteHelp|DeskLink)\.exe$", words)
     _agrees_with_pcre(r"\b(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2})\b",
                       ["10.1.2.3", "192.168.1.1", " ", "1", "x", ".4", "/", "10.1.2"])
 

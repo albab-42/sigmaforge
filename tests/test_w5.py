@@ -230,6 +230,6 @@ def test_exact_term_rewrite_keeps_a_second_test_on_the_field():
     ('\\\\\\\\x', True, '\\\\x'),
 ])
 def test_wazuh4_quote_escape_is_undone(value, pattern, out):
-    """Real 4.x alerts: 281 of 281 quotes in Windows values are stored as \\" (alerts sample)."""
+    """Wazuh 4.x stores a quote in a Windows value as \\"."""
     assert w5._halve_backslashes(value, pattern) == out
     assert not w5._lone_backslash(value, pattern, "contains")

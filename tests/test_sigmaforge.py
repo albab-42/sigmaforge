@@ -566,8 +566,8 @@ def test_whole_line_matches_become_sigma_keywords(converter):
     assert "_keyword" not in result.output, "internal field name leaked into the output"
 
 
-# ------------------------------------------------- real-ruleset regressions
-# Each of these is a bug found by converting a production local_rules.xml.
+# ------------------------------------------------------ ruleset regressions
+# Each of these is a conversion bug, kept as a regression test.
 
 
 def test_wazuh_fields_reach_ecs_without_a_logsource(converter):
@@ -612,9 +612,9 @@ def test_asset_names_are_unique(converter):
     silently replaces the other."""
     xml = """<group name="local,">
       <rule id="130910" level="5"><field name="srcip">^10\\\\.</field>
-        <description>Blacklisted IP connection attempt</description></rule>
+        <description>Denied source address</description></rule>
       <rule id="130911" level="5"><field name="srcip">^192\\\\.</field>
-        <description>Blacklisted IP connection attempt</description></rule>
+        <description>Denied source address</description></rule>
     </group>"""
     result = converter.convert(xml, "wazuh-xml", "wazuh5-yaml")
     import yaml as _yaml
@@ -735,7 +735,7 @@ def test_sigma_ids_never_collide(converter):
 
 # ------------------------------------------------------- v3 corpus findings
 # Each of these came from running the upstream Sigma repo (2,986 rules), the
-# Wazuh stock ruleset (4,285 rules) and 413 ElastAlert rules through the
+# Wazuh stock ruleset (4,285 rules) and a set of ElastAlert rules through the
 # converter. Synthetic tests had missed all of them.
 
 
@@ -840,7 +840,7 @@ def test_stock_index_is_bundled_and_indexed(converter):
 
 
 def test_correlation_on_a_silent_stock_parent_is_an_error(converter):
-    """The production failure this tool exists for: a chain that stays quiet
+    """The failure this tool exists for: a chain that stays quiet
     while the manager reports nothing wrong."""
     from sigmaforge.service import Workspace
 

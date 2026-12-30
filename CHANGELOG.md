@@ -13,7 +13,7 @@ decoders, then the converted rules through the detection engine.
   values for any operator (`EVENTTYPE-REWRITTEN`), pipe events go to `event.reason`, and a test no Sysmon value
   satisfies is refused (`VALUE-NOT-EMITTED`). Sigma and Wazuh 4 / ElastAlert sources both.
 - **Quotes in Windows values now match on Wazuh 5.** Wazuh 4 stores a Windows value JSON-escaped, a quote as `\"`
-  (281 of 281 quotes in a real alerts sample). Only the doubled backslashes were undone, so a converted test on
+  as Wazuh 4.x writes eventchannel data. Only the doubled backslashes were undone, so a converted test on
   `name=\"domain admins\"` asked Wazuh 5 for a backslash it never stores. The quote escape is now undone too.
 - **Two tests on one field no longer lose one.** When a case-folded pattern and an exact value tested the same field in
   one selection, rewriting exact patterns as terms dropped one of the two, so the rule matched more than its source.
@@ -57,7 +57,7 @@ Fixed in the ATT&CK coverage:
 - Sysmon event 13 and Security event 4657 both record a registry value being set, and count as the same event.
 - A rule claiming only a parent technique was judged on each sub-technique's full word list, so a certutil decoding rule
   tagged T1027 counted for HTML Smuggling and SVG Smuggling. It now needs the sub-technique's strong terms, like any rule.
-  On the LOLBAS set this removed 10 wrong credits of 40.
+  On a test set this removed 10 wrong credits of 40.
 - A rule that does not claim a technique is credited for it only by a strong term it is built on, not one of a long list
   of alternatives: a web shell rule listing mshta among ten child programs no longer counts as detecting mshta.
 

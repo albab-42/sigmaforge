@@ -2809,8 +2809,8 @@ def _lone_backslash(value: str, is_pattern: bool, op: str) -> bool:
 def _halve_backslashes(value: str, is_pattern: bool) -> str:
     """Undo Wazuh 4's escaping of eventchannel values: `\\` for a backslash, `\"` for a quote.
 
-    Checked on real 4.x alerts: every quote in a Windows value is stored as `\"` (281 of 281), and
-    866 of 867 odd backslash runs end at a quote. In a pattern a literal backslash is the
+    Wazuh 4.x stores every quote in a Windows value as `\"`, so an odd backslash run almost
+    always ends at a quote. In a pattern a literal backslash is the
     two-character token `\\\\`; a run of k such tokens becomes ceil(k/2), or (k-1)/2 when it is the
     escape of a following quote. In a literal, a run of r backslash characters likewise.
     """
