@@ -23,6 +23,10 @@
 SigmaForge converts detection rules and tells you when a conversion would change what a rule detects. It runs on your own
 machine, in a browser, a terminal or a CI job. Your rules are not sent anywhere.
 
+**Disclaimer:** This project is independently developed and maintained by its author. It is not an official Wazuh project,
+nor is it sponsored, endorsed, validated, or supported by Wazuh, Inc. Its use is at the user’s own risk, and Wazuh, Inc.
+assumes no responsibility or liability in connection with it.
+
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/flow-dark.svg">
