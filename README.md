@@ -71,7 +71,7 @@ instead. Without those tags the repaired rules load and stay silent.
 ## What your rules cover in ATT&CK
 
 <p align="center">
-  <img src="docs/images/coverage.png" alt="The ATT&amp;CK coverage page for Wazuh's stock rules: claimed, observed and telemetry shown as three separate answers above the matrix" width="100%">
+  <img src="docs/images/coverage.png" alt="The ATT&amp;CK coverage page for Wazuh's stock rules: claimed, detected, observed and telemetry shown as four separate answers above the matrix" width="100%">
 </p>
 
 ```
