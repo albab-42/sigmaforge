@@ -362,3 +362,27 @@ body.dropping #stage { outline: 3px dashed var(--accent); outline-offset: -8px; 
 
 /* ------------------------------------------------------ stepping through rules */
 .steps { display: flex; align-items: center; gap: 8px; }
+
+/* Manage: changes, diffs and the change dialog */
+dialog.wide { width: min(980px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
+dialog.wide textarea { width: 100%; min-height: 120px; resize: vertical; }
+dialog .row, .row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
+dialog .row.end { justify-content: flex-end; margin-top: 14px; }
+dialog .field.grow { margin-top: 12px; }
+dialog h3 { margin: 14px 0 6px; font-size: 14px; }
+dialog .notice { margin-top: 12px; }
+.btn.danger { background: var(--defect); border-color: var(--defect); color: #fff; }
+pre.diff .add { background: var(--accent-soft); display: inline-block; width: 100%; }
+pre.diff .del { background: var(--error-soft); display: inline-block; width: 100%; }
+pre.diff .hk { color: var(--text-2); }
+pre.diff .hd { color: var(--text-2); font-weight: 600; }
+pre.diff { max-height: 360px; overflow: auto; }
+.changes { display: grid; gap: 6px; padding-left: 0; list-style: none; }
+.changes li { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.files { display: grid; gap: 6px; list-style: none; padding-left: 0; margin: 6px 0 10px; }
+.files summary { cursor: pointer; }
+.panel h3 { margin: 16px 0 6px; font-size: 14px; }
+.badge { margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--warn-soft); color: var(--warn-text); font-size: 12px; font-weight: 700; text-align: center; }
+#unsaved-state a { color: var(--warn-text); font-weight: 600; }
+#drawer section.row, #drawer .row { display: flex; flex-wrap: wrap; gap: 8px; }
+#drawer .row .btn { width: auto; }

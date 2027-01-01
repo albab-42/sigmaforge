@@ -6,3 +6,6 @@ __pycache__/
 out/
 *.egg-info/
 config/*.local.*
+
+# Copies SigmaForge makes before it saves a changed rule file
+backups/

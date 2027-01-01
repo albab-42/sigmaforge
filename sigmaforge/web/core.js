@@ -114,7 +114,7 @@ export const statusTag = (status) =>
   `<span class="status"><i class="swatch fill-${status}"></i>${STATUS[status].word}</span>`;
 
 /* ----------------------------------------------------------- the loaded ruleset */
-export const store = { summary: null, version: 0, childAlerts: "both", sysmonTags: false, cache: new Map() };
+export const store = { summary: null, version: 0, childAlerts: "both", sysmonTags: false, cache: new Map(), edits: false };
 const listeners = [];
 export const onRuleset = (fn) => listeners.push(fn);
 export const loaded = () => Boolean(store.summary && store.summary.rules);
@@ -165,7 +165,7 @@ export function closeDrawer() {
 }
 drawer.addEventListener("click", (e) => { if (e.target.closest(".close")) closeDrawer(); });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("#load-dialog").open) closeDrawer();
+  if (e.key === "Escape" && !$("#load-dialog").open && !$("#edit-dialog").open) closeDrawer();
   if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest("input, textarea, select, dialog[open]")) {
     const find = $('.view:not([hidden]) input[type="search"]');
     if (find) { e.preventDefault(); find.focus(); find.select(); }

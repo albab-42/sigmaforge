@@ -24,6 +24,8 @@ export function loadPanel(host) {
         go to this SigmaForge and nowhere else.</p>
       <p class="busy loading" role="status" hidden></p>
       <label class="tick" ${loaded() ? "" : "hidden"}><input type="checkbox" class="keep"> Keep the rules already loaded</label>
+      ${store.summary && store.summary.unsaved ? `<p class="notice">${plural(store.summary.unsaved, "changed file")} not saved. Loading other rules in
+        their place is refused until you save, download or discard the changes on the Manage page.</p>` : ""}
     </div>
     <div class="path-row">
       <label class="field"><span>Or a path on the computer running SigmaForge</span>
@@ -152,6 +154,11 @@ export function renderState() {
     ? `${plural(s.rules, "rule")} from ${s.sources.length === 1 ? esc(s.sources[0].name) : plural(s.sources.length, "file")}`
     : "Nothing loaded";
   $("#ruleset-load").textContent = loaded() ? "Change" : "Load rules";
+  const unsaved = (s && s.unsaved) || 0;
+  $("#unsaved-state").hidden = !unsaved;
+  $("#unsaved-state a").textContent = `${plural(unsaved, "changed file")} not saved`;
+  $("#unsaved-badge").hidden = !unsaved;
+  $("#unsaved-badge").textContent = unsaved ? String(unsaved) : "";
 }
 
 $("#ruleset-load").addEventListener("click", () => {

@@ -4,6 +4,23 @@ Each version below has a Git tag. Version 2 was never archived, so it has no tag
 
 ## Unreleased
 
+**SigmaForge manages rules now, not only converts them.** Add, edit, copy, disable, enable and delete Wazuh 4 rules, or
+edit a whole rule file of any format, then save or download the changed files.
+
+- Rules are changed from their details in Explore and on the new **Manage** page, which lists unsaved changes with the
+  lines that change, disabled rules and every file.
+- Every change is checked against the whole ruleset before it can be made, and refused when it would break something:
+  a file that no longer reads, a duplicate id, a parent that is not loaded, removing a rule others depend on, or a new
+  error from the checks. The request must come back with the file versions it was checked against and a confirmation,
+  so a stale page or a double click changes nothing.
+- Deleting needs the rule id typed, and a new rule cannot keep the template's placeholders. A disabled rule stays in its
+  file as a comment. Wazuh's own files are read-only: **Change a copy** writes an `overwrite="yes"` copy instead.
+- Changes stay in SigmaForge until saved, with Undo and Discard. Loading other rules over unsaved changes is refused, and
+  the browser asks before the page is left. Saving backs up each file to `backups/`, keeps its line endings and encoding,
+  writes atomically and refuses a file changed on disk since it was read.
+- `sigmaforge serve` allows changes only when it serves this computer. `--allow-edits` allows them on a shared server,
+  `--read-only` turns them off everywhere.
+
 Found by running converted ElastAlert rules end to end on Wazuh 5.0.0: raw Windows EventXML through the engine's
 decoders, then the converted rules through the detection engine.
 

@@ -1,6 +1,7 @@
 /* The dependency tree: parents on the left, what hangs off them on the right. */
 import { $, $$, api, cached, clip, closeDrawer, drawerHead, esc, getMigration, highlight, loaded, num, openDrawer,
-  plural, STATUS, statusTag, toast } from "./core.js";
+  plural, STATUS, statusTag, store, toast } from "./core.js";
+import * as manage from "./manage.js";
 
 const W = 236, H = 46, GAP_X = 84, GAP_Y = 10, PAD = 24;
 const MAX_NODES = 600;      // past this the drawing is neither readable nor quick
@@ -388,6 +389,15 @@ async function select(id) {
     const el = openDrawer(details(rule), { closed, beside: true });
     reveal(id);
     $("button[data-flow]", el).addEventListener("click", () => openFlow(id));
+    $$("button[data-do]", el).forEach((b) => b.addEventListener("click", () => {
+      const what = b.dataset.do;
+      if (what === "edit") manage.editRule(rule.file, rule.id);
+      else if (what === "file") manage.editFile(rule.file);
+      else if (what === "child") manage.newRule({ parent: rule.id, file: rule.writable ? rule.file : "", after: rule.writable ? rule.id : "" });
+      else if (what === "copy") manage.newRule({ copyOf: rule.id, file: rule.file, after: rule.id });
+      else if (what === "override") manage.newRule({ override: rule.id });
+      else manage.act(what, rule.file, rule.id);
+    }));
     $$("button[data-go]", el).forEach((b) => b.addEventListener("click", () => select(b.dataset.go)));
   } catch (error) { toast(error.message, true); }
 }
@@ -404,6 +414,7 @@ function details(rule) {
     `Rule ${esc(rule.id)}, level ${esc(rule.level)}, ${esc(rule.source)}${rule.line ? ` line ${rule.line}` : ""}`)}
     ${view.flow === rule.id ? `<span data-flow hidden></span>`
       : `<section><button class="btn" type="button" data-flow>View rule tree</button></section>`}
+    ${changes(rule)}
     ${status.has(rule.id) ? `<section><h3>In Wazuh 5</h3>${statusTag(status.get(rule.id))}</section>` : ""}
     ${rule.yaml ? `<section><h3>Wazuh 5 rule</h3><pre class="code block" tabindex="0">${highlight(rule.yaml)}</pre></section>`
       : `<section><h3>Conditions</h3>${rule.decoder ? `<div class="cond"><em>decoded as</em> ${esc(rule.decoder)}</div>` : ""}${rule.conditions.length || rule.decoder
@@ -423,6 +434,20 @@ function details(rule) {
         ${rule.groups.length ? `<dt>Groups</dt><dd>${esc(rule.groups.join(", "))}</dd>` : ""}
         ${rule.mitre.length ? `<dt>ATT&amp;CK</dt><dd>${esc(rule.mitre.join(", "))}</dd>` : ""}</dl></section>` : ""}
     ${rule.xml ? `<section><h3>Source</h3><pre class="code block" tabindex="0">${highlight(rule.xml)}</pre></section>` : ""}`;
+}
+
+/* What can be done to the rule. Each button opens a check first; none changes anything by itself. */
+function changes(rule) {
+  if (!store.edits || !rule.file) return "";
+  const b = (what, label) => `<button class="btn small" type="button" data-do="${what}">${label}</button>`;
+  if (rule.writable && rule.file_format === "wazuh-xml") {
+    return `<section class="row">${b("edit", "Edit")}${b("child", "Add a rule under it")}${b("copy", "Copy")}${b("disable", "Disable")}${b("delete", "Delete")}</section>`;
+  }
+  if (rule.writable) return `<section class="row">${b("file", "Edit its file")}</section>`;
+  if (rule.file_format === "wazuh-xml") {
+    return `<section><p class="muted">${esc(rule.why_not)}</p><div class="row">${b("override", "Change a copy")}${b("child", "Add a rule under it")}</div></section>`;
+  }
+  return "";
 }
 
 function pick(target) {

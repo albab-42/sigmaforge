@@ -1,13 +1,14 @@
 /* Starts the page: which view is showing, the theme, and what the server says about itself. */
-import { $, $$, api, closeDrawer, loaded, onRuleset, setRuleset, toast } from "./core.js";
+import { $, $$, api, closeDrawer, loaded, onRuleset, setRuleset, store, toast } from "./core.js";
 import { renderState } from "./load.js";
 import * as migrate from "./migrate.js";
 import * as convert from "./convert.js";
 import * as explore from "./explore.js";
 import * as check from "./check.js";
 import * as logtest from "./logtest.js";
+import * as manage from "./manage.js";
 
-const VIEWS = { migrate, convert, explore, check, logtest };
+const VIEWS = { migrate, convert, explore, check, manage, logtest };
 
 /* The address carries the view (and a rule, for Explore), so back and bookmarks work. */
 function route() {
@@ -57,6 +58,7 @@ $("#rail-coverage").addEventListener("click", (e) => {
   try {
     const health = await api("api/health");
     $("#version").textContent = `Version ${health.version}`;
+    store.edits = Boolean(health.edits);
     logtest.setEngine(health.logtest);
     $("#engine-label").textContent = `Log tests: ${health.logtest.socket.available ? "manager"
       : health.logtest.api.configured ? "Wazuh API" : "offline"}`;

@@ -20,8 +20,9 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-SigmaForge converts detection rules and tells you when a conversion would change what a rule detects. It runs on your own
-machine, in a browser, a terminal or a CI job. Your rules are not sent anywhere.
+SigmaForge manages and converts detection rules. It lets you add, change, disable and delete Wazuh rules with a check
+before every change, and tells you when a conversion would change what a rule detects. It runs on your own machine, in a
+browser, a terminal or a CI job. Your rules are not sent anywhere.
 
 > [!NOTE]
 > ***Disclaimer**: This project is independently developed and maintained by its author. It is not an official Wazuh project, nor is it sponsored, endorsed, validated, or supported by Wazuh, Inc. Its use is at the user’s own risk, and Wazuh, Inc. assumes no responsibility or liability in connection with it.*
@@ -103,6 +104,33 @@ word ATT&CK uses for it. It is looser: about 9 in 10 of its extra credits were r
   your rules, so treat it as internal.
 - Log sources are mapped in `config/attack_logsource_map.yml`; put your own in `attack_logsource_map.local.yml`.
 - `python tools/attack_sync.py` rebuilds the ATT&CK tables from a pinned release (20.1).
+
+## Manage your rules
+
+<p align="center">
+  <img src="docs/images/manage.png" alt="Editing a Wazuh 4 rule: the rule in a text box, and below it the lines that change in its file" width="100%">
+</p>
+
+Open a rule in **Explore** to edit, copy, disable or delete it, or to add a rule under it. **Manage** lists what you
+changed, the rules you disabled and every file, and adds new rules, also in a new file. A rule Wazuh ships is never changed
+in place: **Change a copy** writes one with `overwrite="yes"` into one of your own files.
+
+Nothing changes by mistake:
+
+- **Each change is checked first** against the whole loaded ruleset and shown as the lines that change in the file. The
+  button that makes it is off until the check passes, and off again as soon as you type.
+- **A change that breaks something is refused**, not warned about: a file that no longer reads, an id used twice, a
+  parent that does not exist, a new error from the checks on the Check page, or removing a rule that others depend on.
+  To silence such a rule, set its level to 0 instead.
+- **Deleting a rule needs its id typed.** A new rule cannot be added while the template's `REPLACE_ME` is still in it.
+- **Only one rule changes**, as text: comments, variables and the rest of the file stay as they were. A disabled rule stays
+  in its file as a comment, so it can be enabled again.
+- **Nothing is written until you save.** Undo and Discard work until then, and loading other rules over unsaved changes
+  is refused. Saving backs up each file into `backups/` first, keeps its line endings and encoding, and refuses a file
+  that changed on disk since it was read. Files that did not come from a folder on this computer are downloaded instead.
+- **SigmaForge does not deploy.** Load the saved files into the manager yourself and restart it.
+- **Only on your own computer by default.** Started for others (`--host 0.0.0.0`), it is read-only unless you add
+  `--allow-edits`; `--read-only` turns changes off everywhere.
 
 ## The other pages
 

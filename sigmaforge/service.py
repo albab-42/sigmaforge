@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import codecs
+import hashlib
 import io
 import os
 import posixpath
+import re
 import site
 import sysconfig
 import tarfile
@@ -414,6 +417,65 @@ def is_decoder_file(path: str, text: str) -> bool:
 
 
 @dataclass
+class DiskFile:
+    """Where a loaded file lives, and what it was when read: saving refuses a file someone changed since."""
+
+    path: str
+    sha256: str
+    newline: str = "\n"
+    encoding: str = "utf-8"
+    bom: bool = False
+
+
+@dataclass
+class RuleFile:
+    """One loaded file: its text as it is now, and as it was loaded or last saved."""
+
+    key: str                        # unique: a path on disk, a path inside an archive, or the name it came with
+    name: str                       # the file name alone, as Wazuh and the checks know it
+    format: str
+    text: Optional[str]             # None for Wazuh's own rules that ship with SigmaForge: there is no file
+    loaded: Optional[str]
+    rules: List[Rule] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+    errors: List[str] = field(default_factory=list)
+    sigma: List[Tuple[str, Dict[str, Any]]] = field(default_factory=list)
+    disk: Optional[DiskFile] = None
+    new: bool = False               # made in SigmaForge, not saved yet
+
+    @property
+    def changed(self) -> bool:
+        return self.new or self.text != self.loaded
+
+    def source(self) -> Dict[str, Any]:
+        return {"name": self.name, "format": self.format, "rules": len(self.rules),
+                "errors": len(self.errors), "warnings": len(self.warnings)}
+
+
+STOCK_KEY = "*wazuh-stock*"
+SHIPPED_NAME = re.compile(r"^0\d{3}-.+\.xml$")
+
+
+def read_disk(path: str) -> Tuple[str, DiskFile]:
+    """The text of a file, and what is needed to write it back the way it was."""
+    with open(path, "rb") as handle:
+        data = handle.read()
+    text = yamlio.decode(data).replace("\r\n", "\n")
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding, bom = "utf-16", True
+    elif data.startswith(codecs.BOM_UTF8):
+        encoding, bom = "utf-8", True
+    else:
+        try:
+            data.decode("utf-8")
+            encoding, bom = "utf-8", False
+        except UnicodeDecodeError:
+            encoding, bom = "cp1252", False
+    return text, DiskFile(path=os.path.abspath(path), sha256=hashlib.sha256(data).hexdigest(),
+                          newline="\r\n" if b"\r\n" in data else "\n", encoding=encoding, bom=bom)
+
+
+@dataclass
 class Workspace:
     """A loaded ruleset plus everything derived from it."""
 
@@ -424,6 +486,9 @@ class Workspace:
     warnings: List[str] = field(default_factory=list)
     loaded_at: float = 0.0
     sigma: List[Tuple[str, Dict[str, Any]]] = field(default_factory=list)   # documents as written
+    files: Dict[str, RuleFile] = field(default_factory=dict)                # in load order
+    loose_errors: List[str] = field(default_factory=list)                   # errors that belong to no file
+    changes: List[Any] = field(default_factory=list)                        # manage.Change, newest last
     _cache: Dict[str, Any] = field(default_factory=dict, repr=False)
     # The web server answers requests in parallel. A page must not read a half-loaded ruleset, nor two
     # pages both do the same ten seconds of work.
@@ -431,7 +496,58 @@ class Workspace:
 
     def clear(self) -> None:
         self.rules, self.sources, self.errors, self.warnings, self.sigma = [], [], [], [], []
+        self.files, self.loose_errors, self.changes = {}, [], []
         self._cache = {}
+
+    @property
+    def unsaved(self) -> List[RuleFile]:
+        return [f for f in self.files.values() if f.changed]
+
+    def _loose(self, message: str) -> None:
+        self.errors.append(message)
+        self.loose_errors.append(message)
+
+    def parse_file(self, text: str, name: str, source_format: str) -> Tuple[List[Rule], List[str], List[str], List[Any]]:
+        """(rules, warnings, errors, sigma documents) of one file's text."""
+        sigma_docs: List[Any] = []
+        try:
+            rules, warnings, errors = self.converter.read(text, source_format, name)
+            if source_format == "sigma" and rules:
+                sigma_docs = [(name, d) for d in migrate.sigma_documents(text)]
+        except Exception as exc:    # one unreadable file must not lose the other 200
+            rules, warnings, errors = [], [], [f"{name}: {exc}"]
+        for rule in rules:
+            rule.source_name = rule.source_name or name
+            if not rule.source_name.endswith((".xml", ".yml", ".yaml")):
+                rule.source_name = name
+        # With 200 files loaded, an error that names none of them cannot be acted on.
+        errors = [e if name in e else f"{name}: {e}" for e in errors]
+        return rules, list(warnings), errors, sigma_docs
+
+    def reassemble(self) -> None:
+        """Everything derived from the files, after one of them changed."""
+        with self._lock:
+            files = list(self.files.values())
+            self.rules = [r for f in files for r in f.rules]
+            self.sources = [f.source() for f in files]
+            self.warnings = [w for f in files for w in f.warnings]
+            self.errors = [e for f in files for e in f.errors] + list(self.loose_errors)
+            self.sigma = [d for f in files for d in f.sigma]
+            self._cache = {}
+            self.loaded_at = time.time()
+
+    def file_of(self, rule: Rule) -> Optional[RuleFile]:
+        return next((f for f in self.files.values() if any(r is rule for r in f.rules)), None)
+
+    def writable(self, entry: RuleFile) -> Tuple[bool, str]:
+        """Whether SigmaForge may change this file, and why not."""
+        if entry.key == STOCK_KEY or entry.text is None:
+            return False, "These are Wazuh's own rules. Change one with a copy that overwrites it."
+        flat = entry.key.replace("\\", "/")
+        if "ruleset/rules/" in flat or ("etc/rules/" not in flat and SHIPPED_NAME.match(entry.name)):
+            return False, ("This file ships with Wazuh, and an upgrade replaces it. Change a rule in it with a copy "
+                           "in one of your own files that overwrites it.")
+        return True, ""
 
     @contextmanager
     def replacing(self, replace: bool = True) -> Iterator[None]:
@@ -442,7 +558,7 @@ class Workspace:
 
     @contextmanager
     def _replacing(self, replace: bool) -> Iterator[None]:
-        names = ("rules", "sources", "errors", "warnings", "sigma", "_cache")
+        names = ("rules", "sources", "errors", "warnings", "sigma", "files", "loose_errors", "changes", "_cache")
         before = {n: getattr(self, n) for n in names}
         rules = 0 if replace else len(self.rules)
         kept = {n: type(v)() if replace else copy(v) for n, v in before.items()}
@@ -478,52 +594,55 @@ class Workspace:
             elif os.path.exists(path):
                 files.append(path)
             else:
-                self.errors.append(f"{path}: not found")
+                self._loose(f"{path}: not found")
         for path in sorted(files, key=load_order):
             try:
-                text = yamlio.read_text(path)
+                text, disk = read_disk(path)
             except OSError as exc:
-                self.errors.append(f"{path}: {exc.strerror or exc}")
+                self._loose(f"{path}: {exc.strerror or exc}")
                 continue
             if not is_decoder_file(path, text):
-                self.load_text(text, os.path.basename(path))
+                self.load_text(text, os.path.basename(path), key=disk.path.replace("\\", "/"), disk=disk)
 
     def load_archive(self, data: bytes) -> None:
         members = [(n, t) for n, t in archive_members(data) if not is_decoder_file(n, t)]
         if not members:
-            self.errors.append("the archive holds no rule files (.xml, .yml, .yaml)")
+            self._loose("the archive holds no rule files (.xml, .yml, .yaml)")
         for name, text in sorted(members, key=lambda m: load_order(m[0])):
-            self.load_text(text, posixpath.basename(name))
+            self.load_text(text, posixpath.basename(name), key=name)
 
     def load_stock(self) -> None:
         """The Wazuh 4 rules that ship with SigmaForge, to look around without a ruleset at hand."""
         rules = [copy(r) for r in self.converter.stock.all()]
+        entry = RuleFile(key=self._unique(STOCK_KEY), name="Wazuh's own rules", format="wazuh-xml", text=None,
+                         loaded=None, rules=rules)
+        self._add(entry)
+
+    def _unique(self, key: str) -> str:
+        """The same file loaded twice keeps both, as Wazuh would read both."""
+        out, n = key, 1
+        while out in self.files:
+            n += 1
+            out = f"{key} ({n})"
+        return out
+
+    def _add(self, entry: RuleFile) -> None:
+        self.files[entry.key] = entry
         self._cache = {}
         self.loaded_at = time.time()
-        self.rules.extend(rules)
-        self.sources.append({"name": "Wazuh's own rules", "format": "wazuh-xml", "rules": len(rules), "errors": 0, "warnings": 0})
+        self.rules.extend(entry.rules)
+        self.warnings.extend(entry.warnings)
+        self.errors.extend(entry.errors)
+        self.sigma += entry.sigma
+        self.sources.append(entry.source())
 
-    def load_text(self, text: str, name: str, source_format: str = "auto") -> None:
+    def load_text(self, text: str, name: str, source_format: str = "auto", key: Optional[str] = None,
+                  disk: Optional[DiskFile] = None) -> None:
         if source_format == "auto":
             source_format = detect_format(text, name)
-        self._cache = {}
-        self.loaded_at = time.time()
-        try:
-            rules, warnings, errors = self.converter.read(text, source_format, name)
-            if source_format == "sigma" and rules:
-                self.sigma += [(name, d) for d in migrate.sigma_documents(text)]
-        except Exception as exc:    # one unreadable file must not lose the other 200
-            rules, warnings, errors = [], [], [f"{name}: {exc}"]
-        for rule in rules:
-            rule.source_name = rule.source_name or name
-            if not rule.source_name.endswith((".xml", ".yml", ".yaml")):
-                rule.source_name = name
-        self.rules.extend(rules)
-        self.warnings.extend(warnings)
-        # With 200 files loaded, an error that names none of them cannot be acted on.
-        self.errors.extend(e if name in e else f"{name}: {e}" for e in errors)
-        self.sources.append({"name": name, "format": source_format, "rules": len(rules),
-                             "errors": len(errors), "warnings": len(warnings)})
+        rules, warnings, errors, sigma_docs = self.parse_file(text, name, source_format)
+        self._add(RuleFile(key=self._unique(key or name), name=name, format=source_format, text=text, loaded=text,
+                           rules=rules, warnings=warnings, errors=errors, sigma=sigma_docs, disk=disk))
 
     def graph(self):
         return self._cached("graph", lambda: build_graph(self.rules, self.converter.domains))
@@ -574,4 +693,6 @@ class Workspace:
             "warnings": self.warnings[:200],
             "graph": graph.to_dict()["stats"],
             "loaded_at": self.loaded_at,
+            "unsaved": len(self.unsaved),
+            "changes": len(self.changes),
         }

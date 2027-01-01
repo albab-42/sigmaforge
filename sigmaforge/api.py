@@ -25,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import __version__, coverage_html
 from .logtest import LogtestRunner
+from .manage import Editor, Refused
 from .migrate import REASONS, TARGET_VERSION
 from .service import (FORMATS, SOURCE_NAMES, Converter, Workspace, default_home, detect_format, is_decoder_file, load_order,
                       load_settings)
@@ -42,7 +43,11 @@ for key, env in (("url", "SIGMAFORGE_API_URL"), ("user", "SIGMAFORGE_API_USER"),
 
 converter = Converter(_settings, base_dir=BASE_DIR)
 workspace = Workspace(converter)
+editor = Editor(workspace)
 runner = LogtestRunner(_settings.get("logtest", {}))
+# Changing rules is on when SigmaForge serves this computer only. `sigmaforge serve` turns it off for a server
+# others can reach, unless started with --allow-edits, and --read-only turns it off everywhere.
+EDITS = os.environ.get("SIGMAFORGE_EDITS", "on").lower() not in ("off", "0", "no", "false")
 
 
 class ConvertRequest(BaseModel):
@@ -53,6 +58,31 @@ class ConvertRequest(BaseModel):
     start_id: Optional[int] = None
     fold_parents: bool = True
     use_workspace: bool = True   # resolve parents against the loaded ruleset
+
+
+class ChangeRequest(BaseModel):
+    op: str
+    file: str = ""
+    id: str = ""
+    xml: str = ""
+    text: str = ""
+    after: str = ""
+    typed: str = ""
+    new_file: Optional[Dict[str, str]] = None
+
+    def plain(self) -> Dict[str, Any]:
+        return self.model_dump() if hasattr(self, "model_dump") else self.dict()
+
+
+class ApplyRequest(ChangeRequest):
+    base: str
+    confirm: bool = False
+
+
+class ConfirmRequest(BaseModel):
+    confirm: bool = False
+    reviewed: bool = False
+    number: int = 0
 
 
 class LoadRequest(BaseModel):
@@ -124,6 +154,7 @@ def health() -> Dict[str, Any]:
         "stock_rules": len(converter.stock),
         "logtest": runner.status(),
         "workspace": {"rules": len(workspace.rules), "sources": len(workspace.sources)},
+        "edits": EDITS,
     }
 
 
@@ -170,15 +201,25 @@ def convert(payload: ConvertRequest) -> Dict[str, Any]:
     }
 
 
+def _keep_unsaved(replace: bool) -> None:
+    """Loading something new in place of the rules must not throw away changes nobody saved."""
+    if replace and workspace.unsaved:
+        n = len(workspace.unsaved)
+        raise HTTPException(status_code=409, detail=f"{n} changed file{'s are' if n > 1 else ' is'} not saved. Save or "
+                            "download the changes on the Manage page, or discard them there, then load again.")
+
+
 @app.post("/api/workspace/load")
 def load(payload: LoadRequest) -> Dict[str, Any]:
+    _keep_unsaved(payload.replace)
     try:
         with workspace.replacing(payload.replace):
             # `name` may carry the folder the browser read the file from; it decides which definition wins.
             for entry in sorted(payload.files, key=lambda e: load_order(e.get("name", ""))):
                 name, content = entry.get("name") or "upload", entry.get("content", "")
                 if not is_decoder_file(name, content):
-                    workspace.load_text(content, name.replace("\\", "/").rsplit("/", 1)[-1])
+                    flat = name.replace("\\", "/")
+                    workspace.load_text(content, flat.rsplit("/", 1)[-1], key=flat)
             if payload.paths:
                 resolved = [p if os.path.isabs(p) else os.path.join(BASE_DIR, p) for p in payload.paths]
                 workspace.load_paths(resolved, replace=False)
@@ -196,6 +237,7 @@ async def load_archive(request: Request, replace: bool = True) -> Dict[str, Any]
     # A cross-site form can only send three content types without a preflight; this is none of them.
     if request.headers.get("content-type", "").split(";")[0] != "application/octet-stream":
         raise HTTPException(status_code=415, detail="send the archive as application/octet-stream")
+    _keep_unsaved(replace)
     data = bytearray()
     async for chunk in request.stream():
         data += chunk
@@ -214,6 +256,7 @@ async def load_archive(request: Request, replace: bool = True) -> Dict[str, Any]
 @app.post("/api/workspace/stock")
 def load_stock() -> Dict[str, Any]:
     """Wazuh's own Wazuh 4 rules, which ship with SigmaForge: something to look at without a ruleset at hand."""
+    _keep_unsaved(True)
     with workspace.replacing():
         workspace.load_stock()
     return workspace.summary()
@@ -290,7 +333,14 @@ def rule_detail(rule_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"rule {rule_id} is not loaded")
     findings = [f for f in workspace.lint().findings if f.rule_id == rule_id]
     native = match.origin == "wazuh5-rule"       # a Wazuh 5 rule already: shown as it is
+    entry = workspace.file_of(match)
+    writable, why = workspace.writable(entry) if entry else (False, "")
     return {
+        "file": entry.key if entry else "",
+        "file_format": entry.format if entry else "",
+        "writable": writable and EDITS,
+        "why_not": why if EDITS else "This SigmaForge was started read-only.",
+        "stock": bool(entry and not writable),
         "id": match.id,
         "level": match.severity if native else match.level,
         "description": match.title if native else match.description,
@@ -348,6 +398,117 @@ def export(target_format: str) -> PlainTextResponse:
         output,
         headers={"Content-Disposition": f'attachment; filename="sigmaforge-export.{extension}"'},
     )
+
+
+# ------------------------------------------------------------------ changing rules
+
+
+def _edits() -> None:
+    if not EDITS:
+        raise HTTPException(status_code=403, detail="This SigmaForge was started read-only, so rules cannot be changed "
+                                                    "here. Start it on your own computer to change them.")
+
+
+def _refused(exc: Refused) -> HTTPException:
+    return HTTPException(status_code=409, detail=str(exc))
+
+
+def _state() -> Dict[str, Any]:
+    return {**editor.state(), "edits": EDITS, "summary": workspace.summary()}
+
+
+@app.get("/api/manage")
+def manage_state() -> Dict[str, Any]:
+    return _state()
+
+
+@app.get("/api/manage/template")
+def manage_template(parent: str = "", copy_of: str = "", override: str = "") -> Dict[str, str]:
+    try:
+        return editor.template(parent=parent, copy_of=copy_of, override=override)
+    except Refused as exc:
+        raise _refused(exc) from exc
+
+
+@app.get("/api/manage/rule")
+def manage_rule(file: str, id: str) -> Dict[str, str]:
+    try:
+        return {"file": file, "id": id, "xml": editor.rule_text(file, id)}
+    except Refused as exc:
+        raise _refused(exc) from exc
+
+
+@app.get("/api/manage/file")
+def manage_file(file: str) -> Dict[str, Any]:
+    try:
+        entry = editor.entry(file)
+    except Refused as exc:
+        raise _refused(exc) from exc
+    return {"file": entry.key, "name": entry.name, "format": entry.format, "text": entry.text or "",
+            "changed": entry.changed, "diff": editor.diff(file)[0]["diff"] if entry.changed and not entry.new else ""}
+
+
+@app.post("/api/manage/check")
+def manage_check(payload: ChangeRequest) -> Dict[str, Any]:
+    """What a change would do. Changes nothing."""
+    _edits()
+    try:
+        plan = editor.plan(payload.plain())
+    except Refused as exc:
+        raise _refused(exc) from exc
+    return {"ok": plan.ok, "summary": plan.summary, "errors": plan.errors, "warnings": plan.warnings,
+            "diff": editor.diff(plan), "base": editor.base(plan)}
+
+
+@app.post("/api/manage/apply")
+def manage_apply(payload: ApplyRequest) -> Dict[str, Any]:
+    """Makes a change that was checked, if the files are still as they were then."""
+    _edits()
+    request = payload.plain()
+    base, confirm = request.pop("base"), request.pop("confirm")
+    try:
+        change = editor.apply(request, base, confirm)
+    except Refused as exc:
+        raise _refused(exc) from exc
+    return {"done": change.summary, "rule_id": change.rule_id, **_state()}
+
+
+@app.post("/api/manage/undo")
+def manage_undo(payload: ConfirmRequest) -> Dict[str, Any]:
+    _edits()
+    try:
+        change = editor.undo(payload.number, payload.confirm)
+    except Refused as exc:
+        raise _refused(exc) from exc
+    return {"done": f"Undone: {change.summary}", **_state()}
+
+
+@app.post("/api/manage/discard")
+def manage_discard(payload: ConfirmRequest) -> Dict[str, Any]:
+    _edits()
+    try:
+        count = editor.discard(payload.confirm)
+    except Refused as exc:
+        raise _refused(exc) from exc
+    return {"done": f"Discarded the changes to {count} file{'s' if count != 1 else ''}", **_state()}
+
+
+@app.post("/api/manage/save")
+def manage_save(payload: ConfirmRequest) -> Dict[str, Any]:
+    _edits()
+    try:
+        saved = editor.save(payload.confirm, payload.reviewed)
+    except Refused as exc:
+        raise _refused(exc) from exc
+    return {"saved": saved, **_state()}
+
+
+@app.get("/api/manage/download")
+def manage_download() -> Response:
+    if not workspace.unsaved:
+        raise HTTPException(status_code=400, detail="Nothing has changed.")
+    return Response(editor.download(), media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="sigmaforge-changed-rules.zip"'})
 
 
 @app.post("/api/logtest")

@@ -306,6 +306,10 @@ the line under `ports:` in `docker-compose.yml` to `"8787:8787"`, and colleagues
 sigmaforge serve --host 0.0.0.0 --port 8787
 ```
 
+Started like this it is read-only: anyone who reaches it could otherwise change the loaded rules, and there is no login.
+Add `--allow-edits` to let the team change rules through it, and `--read-only` to turn changes off on your own machine
+too. The Docker image starts read-only for the same reason.
+
 To keep it running after you close the terminal, use a systemd unit:
 
 ```ini

@@ -20,6 +20,7 @@
     <li><a href="#convert" data-view="convert"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7h11M12 4l3 3-3 3M16 13H5M8 10l-3 3 3 3"/></svg>Convert</a></li>
     <li><a href="#explore" data-view="explore"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8h5v4H3zM12 3h5v4h-5zM12 13h5v4h-5zM8 10h2V5h2M10 10v5h2"/></svg>Explore</a></li>
     <li><a href="#check" data-view="check"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5l1.5 1.5L7 4M3 11l1.5 1.5L7 10M10 5h7M10 11h7M3 16h14"/></svg>Check</a></li>
+    <li><a href="#manage" data-view="manage"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16l1-4 8-8 3 3-8 8zM11 6l3 3M4 16h12"/></svg>Manage<span class="badge" id="unsaved-badge" hidden></span></a></li>
     <li><a href="#logtest" data-view="logtest"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3zM6 8l2 2-2 2M10 12h4"/></svg>Log test</a></li>
     <li><a href="api/migration/coverage" id="rail-coverage" target="_blank" rel="noopener" title="Opens in a new tab"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h3v12H3zM8.5 4h3v7h-3zM14 4h3v9h-3z"/></svg>ATT&amp;CK coverage</a></li>
   </ul>
@@ -27,6 +28,7 @@
   <section class="ruleset" aria-label="Loaded ruleset">
     <h2>Ruleset</h2>
     <p id="ruleset-state">Nothing loaded</p>
+    <p id="unsaved-state" hidden><a href="#manage"></a></p>
     <button class="btn small" id="ruleset-load" type="button">Load rules</button>
   </section>
 
@@ -162,6 +164,19 @@
     <div id="lint-results"></div>
   </section>
 
+  <section class="view" id="view-manage" aria-labelledby="h-manage" hidden>
+    <header class="view-head">
+      <div><h1 id="h-manage">Manage rules</h1>
+        <p class="lede">Add, change, disable and delete rules. Each change is checked first, and nothing is written until you save.</p></div>
+      <div class="actions">
+        <button class="btn" id="manage-new" type="button" hidden>New rule</button>
+        <button class="btn" id="manage-download" type="button" hidden>Download changed files</button>
+        <button class="btn primary" id="manage-save" type="button" hidden>Save to disk</button>
+      </div>
+    </header>
+    <div id="manage-body" class="stackv"></div>
+  </section>
+
   <section class="view" id="view-logtest" aria-labelledby="h-logtest" hidden>
     <header class="view-head">
       <div><h1 id="h-logtest">Test a log line in Wazuh 4</h1>
@@ -203,6 +218,7 @@
   <h2 id="h-load">Load rules</h2>
   <div id="load-slot"></div>
 </dialog>
+<dialog id="edit-dialog" class="wide" aria-label="Change a rule"></dialog>
 <div id="toasts" role="status" aria-live="polite"></div>
 <div id="tip" role="tooltip" hidden></div>
 <input type="file" id="rules-file" multiple hidden>

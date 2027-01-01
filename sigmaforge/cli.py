@@ -211,6 +211,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=int(os.environ.get("SIGMAFORGE_PORT", "8787")))
     serve.add_argument("--open", action="store_true", help="open the page in your browser")
     serve.add_argument("--reload", action="store_true", help="restart when the source changes, for development")
+    edits = serve.add_mutually_exclusive_group()
+    edits.add_argument("--read-only", action="store_true", help="never change rules, even on this computer")
+    edits.add_argument("--allow-edits", action="store_true",
+                       help="let others who reach this port change rules too (off when --host is not this computer)")
     return parser
 
 
@@ -603,8 +607,15 @@ def cmd_serve(args, converter: Converter) -> int:
     os.environ.setdefault("SIGMAFORGE_HOME", os.path.abspath(args.base_dir))
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}"
     print(paint(f"SigmaForge {__version__} on {url}", GREEN))
-    if args.host not in ("127.0.0.1", "localhost", "::1"):
+    local = args.host in ("127.0.0.1", "localhost", "::1")
+    edits = not args.read_only and (local or args.allow_edits)
+    os.environ["SIGMAFORGE_EDITS"] = "on" if edits else "off"
+    if not local:
         print(paint("Anyone who can reach this port can use it: there is no login.", YELLOW))
+        print(paint("They can change rules too." if edits else
+                    "Rules cannot be changed from it. Start it with --allow-edits to let them.", YELLOW))
+    elif not edits:
+        print("Read-only: rules cannot be changed.")
     if args.open:
         threading.Timer(1.5, webbrowser.open, [url]).start()
     uvicorn.run("sigmaforge.api:app", host=args.host, port=args.port, reload=args.reload)
